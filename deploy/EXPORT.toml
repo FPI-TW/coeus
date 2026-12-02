@@ -203,6 +203,7 @@ include = [
   "tests/test_healthz_llm.py",
   "tests/test_healthz_security.py",
   "tests/test_host_beacon.py",
+  "tests/test_import_direction.py",
   "tests/test_ingest_all_object_storage.py",
   "tests/test_ingest_connectors.py",
   "tests/test_ingest_core.py",

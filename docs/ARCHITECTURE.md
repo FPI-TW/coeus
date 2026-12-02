@@ -155,7 +155,9 @@ React 19 ＋ TypeScript ＋ Vite，`basename` 為 `/app`。`features/` 依頁面
 
 ## 3. import 方向
 
-唯一一組刻意的循環：`retrieval_pipeline.py` **頂層** import `answer`（取 `Source` 與 `build_context`）；反方向（`answer` → `retrieval_pipeline`、`answer` → `agentic_qa`、`agentic_qa` → `retrieval_pipeline`）一律函式內 import。`query_planner` 與 `agentic_qa` 的 docstring 有明文 import 約束。
+層次由下而上是 `app/`（設定、profile、`app/services/`）→ `web/`（HTTP 組合層）→ 入口（`scripts/`、`eval/`、容器入口）。下層不 import 上層：`app/` 不 import `web`、`scripts`、`eval`、`deploy`；`web/` 不 import `scripts`、`eval`、`deploy`。`ops_agent/` 不在這條鏈上：它是只用標準庫的獨立套件，`app/` 與 `web/` 可以 import 它的協定常數與純函式（`web/ops_client.py`、`app/services/ops_monitoring.py`），它自己不 import 任何一層。`app/services/` 的模組頂層 import 不成環。以上由 `tests/test_import_direction.py` 靜態掃描（AST）守住。
+
+唯一一組刻意的循環（連函式內的延遲 import 一起算才成環，測試的 `KNOWN_CYCLE` 釘住成員）：`retrieval_pipeline.py` **頂層** import `answer`（取 `Source` 與 `build_context`）；反方向（`answer` → `retrieval_pipeline`、`answer` → `agentic_qa`、`agentic_qa` → `retrieval_pipeline`）一律函式內 import。`query_planner` 與 `agentic_qa` 的 docstring 有明文 import 約束。
 
 其他函式內 import 是載入成本考量而非循環：`extract.py` 延遲 import pdfplumber 鏈、`object_storage.py` 只在啟用 R2 時 import boto3、`extraction/__init__.py` 刻意不 import 子模組。
 
