@@ -185,7 +185,7 @@ class ServerWiringTests(unittest.TestCase):
         self.assertLess(i_env, i_cfg, "LOG_LEVEL 來自 .env，設定必須晚於載入")
 
         # 兩個模組刻意排在 configure_logging 之前，都不是服務模組：
-        #   web.env_loader —— 它就是載 .env 的那支（LOG_LEVEL 從那裡來）。
+        #   app.env_loader —— 它就是載 .env 的那支（LOG_LEVEL 從那裡來）。
         #   web.dev_mode   —— 它必須在 .env 灌進 os.environ **之前**快照 DEV_NO_AUTH，
         #                     否則 .env 裡一行就能永久關掉生產站的登入（見該檔 docstring）。
         # 兩者在 import 期都不寫任何日誌（`dictConfig` 設 disable_existing_loggers=False，
@@ -194,7 +194,7 @@ class ServerWiringTests(unittest.TestCase):
         _PRE_ENV_NAMES = {"dev_mode"}
 
         def _is_pre_env(node) -> bool:
-            if node.module == "web.env_loader":
+            if node.module == "app.env_loader":
                 return True
             names = {a.name for a in node.names}
             return node.module == "web" and names <= _PRE_ENV_NAMES

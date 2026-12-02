@@ -25,7 +25,7 @@ os.environ.setdefault("REPORT_MARK_SESSION_SECRET", "fixed-test-secret-012345678
 # LLM 付費 API：**刻意用賦值，不用上面那種 setdefault**。
 # 兩道要擋的來源：
 # 1. repo root 就是部署目錄，`web/server.py`、`web/deps.py` 在 import 期把真的 `.env` 灌進
-#    os.environ；`web.env_loader.load_env_file` 只補「還不存在」的鍵（空字串也算存在），
+#    os.environ；`app.env_loader.load_env_file` 只補「還不存在」的鍵（空字串也算存在），
 #    所以這裡先佔位就擋得住——這一點 setdefault 也做得到。
 # 2. **執行者的環境裡本來就有真金鑰**（shell 已 export、或先載入過部署環境檔）。這是
 #    setdefault 擋不住、只有賦值擋得住的情況：漏了假物件的測試會真的打付費端點，而 CI 的

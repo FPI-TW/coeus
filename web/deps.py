@@ -40,7 +40,7 @@ import uuid as _uuidlib
 from contextlib import suppress as _suppress
 from pathlib import Path
 
-from web.env_loader import load_env_file
+from app.env_loader import load_env_file
 
 # 見 docstring：不可假設 web/server.py 已先載過。
 load_env_file(Path(__file__).resolve().parents[1] / ".env")

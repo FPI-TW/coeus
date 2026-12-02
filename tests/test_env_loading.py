@@ -1,5 +1,5 @@
 # tests/test_env_loading.py
-"""`web/env_loader.py` 的載入語意，以及 `web/server.py` 對它的接線。
+"""`app/env_loader.py` 的載入語意，以及 `web/server.py` 對它的接線。
 
 ════════════════════════════════════════════════════════════════════════
 本檔絕對不能碰 repo root 的 .env
@@ -35,7 +35,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
-from web.env_loader import load_env_file  # noqa: E402
+from app.env_loader import load_env_file  # noqa: E402
 
 _SERVER_SRC = (REPO_ROOT / "web" / "server.py").read_text(encoding="utf-8")
 
@@ -128,7 +128,7 @@ class ServerWiringTests(unittest.TestCase):
     """靜態驗接線，取代舊版「import 一次 server」——後者唯一的實現方式是覆寫真實 .env。"""
 
     def test_server_calls_loader_with_repo_root_env(self):
-        self.assertIn("from web.env_loader import load_env_file", _SERVER_SRC)
+        self.assertIn("from app.env_loader import load_env_file", _SERVER_SRC)
         self.assertIn(
             'load_env_file(Path(__file__).resolve().parents[1] / ".env")', _SERVER_SRC,
             "server.py 必須從模組自身位置解析 .env；用 cwd 會隨啟動目錄而變",
@@ -261,6 +261,68 @@ class NoRealEnvMutationTests(unittest.TestCase):
             load_env_file(p)
         os.environ.pop(f"{_K}PROBE", None)
         self.assertEqual(real.read_bytes(), before)
+
+
+# `scripts/`、`db/`、`eval/` 裡允許 import `web` 的檔案，逐條寫理由。其餘一律不 import web：載 .env 用
+# `app.env_loader`，要用的邏輯放 `app/services/`。
+WEB_IMPORT_ALLOWED = {
+    # 產生管理端的前端 client：輸入就是 web app 的 OpenAPI。
+    "scripts/gen_admin_client.py": {"web.server"},
+    # 主機信標要回報維運代理看到的服務狀態，與 web 用同一支 Unix socket client。
+    "scripts/publish_host_beacon.py": {"web.ops_client"},
+}
+
+
+def _web_imports(source: str) -> set[str]:
+    """這份原始碼 import 到的 `web` 模組（含函式內的延遲 import）；`from web import x` 記成 `web.x`。"""
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            found.update(a.name for a in node.names if a.name == "web" or a.name.startswith("web."))
+        elif isinstance(node, ast.ImportFrom) and not node.level:
+            module = node.module or ""
+            if module == "web":
+                found.update(f"web.{a.name}" for a in node.names)
+            elif module.startswith("web."):
+                found.add(module)
+    return found
+
+
+class BatchEntrypointsDoNotImportWebTests(unittest.TestCase):
+    """批次腳本、migration 與評測不依賴 HTTP 層：它們要的 `.env` 載入在 `app/env_loader.py`。"""
+
+    def test_only_listed_files_import_web(self):
+        actual = {}
+        for top in ("scripts", "db", "eval"):
+            for path in sorted((REPO_ROOT / top).rglob("*.py")):
+                imports = _web_imports(path.read_text(encoding="utf-8"))
+                if imports:
+                    actual[path.relative_to(REPO_ROOT).as_posix()] = imports
+        self.assertEqual(actual, WEB_IMPORT_ALLOWED,
+                         "scripts/、db/、eval/ 不 import web；真的需要就在 WEB_IMPORT_ALLOWED 寫下理由")
+
+    def test_scan_recognises_import_forms(self):
+        source = (
+            "import web.server\n"
+            "from web import ops_client, deps\n"
+            "from web.env_loader import load_env_file\n"
+            "def f():\n"
+            "    from web.server import app\n"
+            "from app.env_loader import load_env_file\n"
+            "import webbrowser\n"
+        )
+        self.assertEqual(_web_imports(source), {"web.server", "web.ops_client", "web.deps", "web.env_loader"})
+
+    def test_loader_imports_only_stdlib(self):
+        tree = ast.parse((REPO_ROOT / "app" / "env_loader.py").read_text(encoding="utf-8"))
+        roots = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                roots.update(a.name.split(".")[0] for a in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                self.assertEqual(node.level, 0)
+                roots.add((node.module or "").split(".")[0])
+        self.assertEqual(roots - set(sys.stdlib_module_names) - {"__future__"}, set())
 
 
 if __name__ == "__main__":

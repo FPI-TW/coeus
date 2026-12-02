@@ -43,7 +43,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
 # 必須早於 app.services.db：它在 import 期就讀 REPORT_MARK_DB_URL。只補還不存在的鍵。
-from web.env_loader import load_env_file  # noqa: E402
+from app.env_loader import load_env_file  # noqa: E402
 
 load_env_file(REPO_ROOT / ".env")
 

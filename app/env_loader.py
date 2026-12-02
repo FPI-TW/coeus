@@ -1,4 +1,4 @@
-# web/env_loader.py
+# app/env_loader.py
 """安全載入 repo 根 .env。
 
 只做 dotenv 常見語法的最小子集：
@@ -7,6 +7,9 @@
 - 若 value 以成對單/雙引號包住，僅去掉最外層引號
 
 刻意不做 shell 展開、命令替換或跳脫序列求值，避免把 secrets 當 shell script 執行。
+
+放在 `app/`（只用標準庫）是因為呼叫端不只 web：`db/migrations/env.py` 與要連 DB 的維護腳本也要在 import
+`app.services.db` 之前載入它，而批次腳本與 migration 不 import `web`（`tests/test_env_loading.py` 守）。
 """
 
 from __future__ import annotations
