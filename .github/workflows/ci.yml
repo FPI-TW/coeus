@@ -510,3 +510,35 @@ jobs:
       # 上一步看不到。兩步的成本合計 ~20 秒。
       - name: 掃描工作樹
         run: gitleaks dir . -c .gitleaks.toml --no-banner --redact --verbose
+
+  # export-omit:begin
+  export:
+    name: 交付打包驗證（make export）
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # 這個 job 只在源頭 repo：打包工具不交付，交付版的 ci.yml 以 export-omit 拿掉整個 job。
+    # 交付給其他券商的是 make export 打出來的那一份（廷豐 profile、主機層與只驗它們的測試都不在裡面）。
+    # 「源頭 repo 綠、交付版紅」的回歸只有真的打包才看得到：2026-12-02 #449 在測試的白名單列了
+    # 不交付的 scripts/publish_host_beacon.py，四個必要檢查全綠，交付版的 pytest 卻紅了。
+    # 這裡跑的是打包工具的完整驗證（雜湊、禁用字樣、Dockerfile 與 compose 掛載、PROFILE_DIR 必填、
+    # ruff、交付版自己的非 DB pytest）；前端不帶 --frontend：frontend/ 原樣交付，前端 job 已驗過同一份。
+    # 刻意不宣告 needs，與 schema、secrets 一樣獨立跑。
+    env:
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 安裝 uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: 安裝 Python 與相依套件
+        run: uv sync --frozen
+
+      # pull_request 事件的 HEAD 是「分支＋最新 main」的合併 commit，打包的就是合併後的樣子。
+      - name: 打包並驗證交付版
+        run: uv run python scripts/export_framework.py --out "$RUNNER_TEMP/export"
+  # export-omit:end

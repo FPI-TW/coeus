@@ -400,6 +400,7 @@ files = [
   "tests/test_ops_agent_actions.py",
   "tests/test_ops_agent.py",
   ".env.example",
+  ".github/workflows/ci.yml",
   "AGENTS.md",
   "docs/ARCHITECTURE.md",
   "docs/CAPACITY.md",

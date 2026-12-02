@@ -70,6 +70,8 @@ DELIVERY_INFO.json 記 `source_commit`、`source_tree`、`source_commit_date`、
 
 `--keep-work` 保留暫存目錄方便查看。
 
+CI 的 `交付打包驗證（make export）` job（`.github/workflows/ci.yml`，非必要檢查）對每個 PR 的合併 commit 跑同一套驗證（不帶 `--frontend`：`frontend/` 原樣交付，前端 job 已驗過）。只在源頭 repo 的測試白名單、文件或清單改動，常常是源頭綠、交付版紅，這個 job 先在 PR 上攔下來。交付版的 `ci.yml` 以 `export-omit` 拿掉這個 job（打包工具不交付）。
+
 ## 新增檔案或測試時
 
 - 新檔案：在 `deploy/OWNERSHIP.toml`（`deploy/`、`scripts/`、`ops_agent/`）或 `deploy/EXPORT.toml` 歸類。整個目錄規則涵蓋的（例如 `app/`）不必列。
