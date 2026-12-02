@@ -16,7 +16,7 @@ LLM 金鑰與批次的模型旋鈕放在 `/etc/default/report-mark-llm`（0640�
   「沒讀到檔」的版本，而且不會有任何錯誤。tests/test_llm_env_loading.py 以 AST 掃描所有
   入口檔釘住這個順序（不是寫死清單：新入口只要 import 了 LLM 呼叫層，或 `answer`、
   `retrieval_pipeline` 這類間接呼叫 LLM 的服務層，就會被掃到）。
-  讀檔用 `web.env_loader.load_env_file` 的語意：**只補還不存在的鍵**——sync unit 已由
+  讀檔用 `app.env_loader.load_env_file` 的語意：**只補還不存在的鍵**——sync unit 已由
   systemd 載入過同一份檔，這裡等於 no-op；shell 裡顯式 export 的值優先於檔案。
   讀不到檔（不存在、權限、其他 OSError）不拋，只記下原因，交給下面那個函式決定要不要擋。
 - `require_llm_key(models)`：在**取 flock 之前**呼叫（撞鎖 rc=75 是「不跑」，缺金鑰卻是
@@ -75,6 +75,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
+from app.env_loader import _parse_line, load_env_file
 from app.services import llm_models
 from app.services.llm_models import (
     PROVIDERS,
@@ -84,7 +85,6 @@ from app.services.llm_models import (
     provider,
     resolve_model,
 )
-from web.env_loader import _parse_line, load_env_file
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_LLM_ENV_FILE = "/etc/default/report-mark-llm"
@@ -228,7 +228,7 @@ def fingerprint(key: str) -> str:
 def file_key_fingerprint(path: Path | str, key: str = KEY) -> str | None:
     """環境檔裡 `key`（預設 `OPENAI_API_KEY`）的指紋（前 8 碼）；沒有這個鍵或值為空回 None。
 
-    與預檢、web 看到的值同一套解析（`web.env_loader._parse_line`：去 `export `、去成對引號、
+    與預檢、web 看到的值同一套解析（`app.env_loader._parse_line`：去 `export `、去成對引號、
     strip），所以引號、尾隨空白、CRLF 都不會讓兩份其實相同的金鑰算出不同指紋。重複鍵取第一行
     （同 `load_env_file`）；`main` 另外把重複當成失敗。讀檔錯誤原樣拋出，交給呼叫端說明
     （見 docs/production_resilience.md）。

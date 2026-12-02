@@ -468,7 +468,7 @@ class BenchMarginalCostTests(unittest.TestCase):
 
 
 class BenchEnvParsingTests(unittest.TestCase):
-    """壓測腳本讀 .env 是**唯讀**的；語意要與 web/env_loader.py 一致（不做 shell 展開）。"""
+    """壓測腳本讀 .env 是**唯讀**的；語意要與 app/env_loader.py 一致（不做 shell 展開）。"""
 
     def setUp(self):
         import tempfile

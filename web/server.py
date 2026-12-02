@@ -23,9 +23,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 # DEV_NO_AUTH 的值快照下來，而 load_env_file 會把 repo 根 .env 灌進 os.environ。
 # 順序反過來的話，把 DEV_NO_AUTH=1 寫進 .env 就等於永久關掉這個對外站台的登入——
 # 而且沒有任何錯誤訊息。詳見 web/dev_mode.py 的模組 docstring（放行的三個條件）。
-# tests/test_dev_mode.py 靜態釘住這個順序。
+# tests/test_dev_mode.py 靜態釘住這個順序。（import 載入器本身不讀 .env，呼叫才讀，所以它排在 dev_mode 前面無妨。）
+from app.env_loader import load_env_file  # noqa: E402
 from web import dev_mode  # noqa: E402
-from web.env_loader import load_env_file  # noqa: E402
 
 load_env_file(Path(__file__).resolve().parents[1] / ".env")
 

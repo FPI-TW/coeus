@@ -1286,7 +1286,7 @@ class ConftestGuardTests(unittest.TestCase):
             self.assertEqual(os.environ.get(knob), "", knob)
 
     def test_real_env_file_cannot_override(self):
-        from web.env_loader import load_env_file
+        from app.env_loader import load_env_file
 
         # 包在 patch.dict 裡：萬一中和機制退化，被載入的假金鑰與官方端點不會外溢到其他測試
         with mock.patch.dict(os.environ), tempfile.TemporaryDirectory() as d:

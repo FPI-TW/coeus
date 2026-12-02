@@ -9,7 +9,7 @@
 一個對外站台的認證關掉——本專案的外部入口是 Cloudflare Tunnel ＋ nginx，而
 **nginx 是 proxy 到本機的**，所以「只要求本機」單獨並不夠。放行需要三個條件同時成立：
 
-1. **旗標在 `.env` 被載入之前就已存在於 `os.environ`**。`web/env_loader.py` 會把 repo 根
+1. **旗標在 `.env` 被載入之前就已存在於 `os.environ`**。`app/env_loader.py` 會把 repo 根
    `.env` 灌進 `os.environ`，而**這台機器的 repo root 就是部署目錄**（systemd 的
    `WorkingDirectory`）——若在 import `.env` 之後才讀這個旗標，任何人把
    `DEV_NO_AUTH=1` 寫進 `.env`（或不小心 commit 進去）就等於把生產站的登入永久關掉，

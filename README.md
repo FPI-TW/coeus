@@ -283,7 +283,7 @@ SSE 事件欄位見 `docs/WORKFLOW.md` 的 Web API 契約；單一真相 `tests/
 
 ## 設定（環境變數）
 
-repo 根 `.env`（範本 `.env.example`）由 `web/env_loader.py` 讀取，不做 shell 展開；批次腳本不讀它，部署主機上批次的環境在 `/etc/default/report-mark-sync`。
+repo 根 `.env`（範本 `.env.example`）由 `app/env_loader.py` 讀取，不做 shell 展開；批次腳本不讀它，部署主機上批次的環境在 `/etc/default/report-mark-sync`。
 
 | 變數 | 預設 | 說明 |
 |---|---|---|

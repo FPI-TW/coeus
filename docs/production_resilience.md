@@ -892,7 +892,7 @@ sudoedit /etc/default/report-mark-llm      # 填該主機的 LLM_PROVIDER 與金
    ```bash
    uv run python -m scripts._llm_env .env /etc/default/report-mark-llm
    ```
-   逐份印出金鑰的 `fp=<前 8 碼>` 與 `LLM_PROVIDER`。rc=0＝目前 provider 的金鑰兩份都有值且一致（另一把金鑰只在有填時才比）；rc=1＝不一致、缺值、讀不到、兩份的 provider 不同，或某份檔裡金鑰不只一行（重複時另印一行警告、列出每一行的指紋；刪掉多餘的行再核對一次，即使兩行相同也一樣回 rc=1）。**不要改用 `grep | cut | sha256sum`**：程式讀值時會去 `export `、去成對引號、strip（`web/env_loader._parse_line`），手算的雜湊在值帶引號、尾隨空白或 CRLF 時會把兩份其實相同的金鑰判成不同。
+   逐份印出金鑰的 `fp=<前 8 碼>` 與 `LLM_PROVIDER`。rc=0＝目前 provider 的金鑰兩份都有值且一致（另一把金鑰只在有填時才比）；rc=1＝不一致、缺值、讀不到、兩份的 provider 不同，或某份檔裡金鑰不只一行（重複時另印一行警告、列出每一行的指紋；刪掉多餘的行再核對一次，即使兩行相同也一樣回 rc=1）。**不要改用 `grep | cut | sha256sum`**：程式讀值時會去 `export `、去成對引號、strip（`app/env_loader._parse_line`），手算的雜湊在值帶引號、尾隨空白或 CRLF 時會把兩份其實相同的金鑰判成不同。
 5. 確認 `curl -s http://127.0.0.1:8097/healthz/llm` 回 `{"llm":"ok"}`，問一題確認問答正常。
 6. 確認 sync 目前沒在跑（`systemctl is-active report-mark-sync.service` 回 `inactive`），避免撤銷舊金鑰時打斷進行中的一輪。
 7. 撤銷舊金鑰。

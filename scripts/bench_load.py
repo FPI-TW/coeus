@@ -56,7 +56,7 @@ QUESTION_SET = REPO_ROOT / "eval" / "ragas_questions.json"
 
 
 def read_env_file(path: Path) -> dict[str, str]:
-    """最小 .env 解析（唯讀）。刻意不做 shell 展開——與 web/env_loader.py 的語意一致。"""
+    """最小 .env 解析（唯讀）。刻意不做 shell 展開——與 app/env_loader.py 的語意一致。"""
     out: dict[str, str] = {}
     try:
         text = path.read_text(encoding="utf-8")
