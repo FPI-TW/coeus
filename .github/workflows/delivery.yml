@@ -1,0 +1,290 @@
+name: 交付（打包＋乾淨機器安裝演練）
+
+# 發版流程的自動化：打 v* tag 時，從那個 commit 打出交付物（scripts/export_framework.py，含前端驗證），
+# 再在一台全新的 runner 上**只用交付物**（不 checkout repo）照 docs/CONTAINER_DEPLOYMENT.md 從頭安裝一次，
+# 量映像大小、各容器與整機的記憶體用量。交付物與量測結果都留成 workflow artifact。
+#
+# 只在源頭 repo：打包工具與本檔都不交付（deploy/EXPORT.toml 的 exclude）。不是必要檢查；PR 只在改到本檔時跑，
+# 用來驗證這條流程本身。流程與判讀見 docs/FRAMEWORK_EXPORT.md「發版」。
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/delivery.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: 打包交付物（含前端驗證）
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+    outputs:
+      name: ${{ steps.out.outputs.name }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 安裝 uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: 安裝 Python 與相依套件
+        run: uv sync --frozen
+
+      # 交付版的抽取層測試用 weasyprint 現場渲染中文 PDF，沒有 CJK 字型時版面層抽不回中文、退回 pypdf，
+      # 那幾題會紅（不是 skip）。與 ci.yml 後端 job 共用同一個 .deb 快取 key：三道逾時的理由見那裡的同名步驟。
+      - name: 還原 CJK 字型 .deb 快取
+        uses: actions/cache@v6
+        timeout-minutes: 5
+        with:
+          path: ~/deb-cache
+          key: noto-cjk-deb-${{ runner.os }}-${{ runner.arch }}-v1
+
+      - name: 安裝 CJK 字型
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          DEB_DIR="$HOME/deb-cache"; PKG=fonts-noto-cjk
+          mkdir -p "$DEB_DIR"
+          if ! compgen -G "$DEB_DIR/${PKG}_*.deb" > /dev/null; then
+            APT_OPTS=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+            sudo apt-get update -qq "${APT_OPTS[@]}"
+            ( cd "$DEB_DIR" && timeout 240 apt-get download "$PKG" "${APT_OPTS[@]}" )
+          fi
+          sudo dpkg -i "$DEB_DIR/${PKG}"_*.deb || sudo apt-get -y -f install
+          sudo fc-cache -f > /dev/null
+          fc-list :lang=zh family | grep -qi "noto sans cjk" || { echo "::error::找不到 Noto Sans CJK"; exit 1; }
+
+      # --frontend 會在交付版的 frontend/ 裡 npm ci、typecheck、build、vitest。
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      # pull_request 事件的 GITHUB_SHA 是合併 commit；tag 與手動觸發是那個 ref 的 commit。
+      - name: 打包並驗證
+        run: uv run python scripts/export_framework.py --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/export" --frontend
+
+      - name: 交付物名稱
+        id: out
+        run: |
+          set -euo pipefail
+          tarball=$(ls "$RUNNER_TEMP"/export/*.tar.gz)
+          echo "name=$(basename "$tarball" .tar.gz)" >> "$GITHUB_OUTPUT"
+          {
+            echo "### 交付物"
+            echo
+            echo "- 檔名：\`$(basename "$tarball")\`"
+            echo "- sha256：\`$(cut -d' ' -f1 "$tarball.sha256")\`"
+            echo "- ref：\`$GITHUB_REF_NAME\`（commit \`$GITHUB_SHA\`）"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: delivery
+          path: ${{ runner.temp }}/export/
+          retention-days: 90
+          if-no-files-found: error
+
+  rehearsal:
+    name: 乾淨機器安裝演練（只用交付物）
+    needs: package
+    runs-on: ubuntu-latest
+    # 量級：映像不用任何快取從頭 build（下載 torch 與約 4.5 GB 權重）約 20～30 分鐘、首次安裝約 5 分鐘、
+    # 合成語料約 3 分鐘、示範流程端到端約 15 分鐘。
+    timeout-minutes: 120
+    env:
+      NAME: ${{ needs.package.outputs.name }}
+    steps:
+      # 刻意沒有 actions/checkout：客戶手上只有交付物。
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: delivery
+          path: ${{ runner.temp }}/delivery
+
+      - name: 核對並解開交付物
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/delivery"
+          sha256sum -c "$NAME.tar.gz.sha256"
+          mkdir -p "$RUNNER_TEMP/customer"
+          tar -xzf "$NAME.tar.gz" -C "$RUNNER_TEMP/customer"
+          cd "$RUNNER_TEMP/customer/$NAME"
+          sha256sum -c --quiet SHA256SUMS
+          test ! -e .git
+          echo "SRC=$RUNNER_TEMP/customer/$NAME" >> "$GITHUB_ENV"
+          echo "METRICS=$RUNNER_TEMP/metrics" >> "$GITHUB_ENV"
+          # 映像 tag：tag 推送時就是版本號；PR 的 ref 名（450/merge）不是合法的 tag，換成連字號。
+          echo "IMAGE=report-mark:$(printf '%s' "$GITHUB_REF_NAME" | tr -c 'A-Za-z0-9_.-' '-')" >> "$GITHUB_ENV"
+
+      # runner 的根磁碟只有十幾 GB 可用，映像約 10 GB；這是 runner 的準備，不是客戶的安裝步驟。
+      - name: 騰出磁碟空間
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune -af > /dev/null
+
+      - name: 機器規格與資源取樣
+        run: |
+          set -euo pipefail
+          mkdir -p "$METRICS"
+          {
+            echo "### 演練機器"
+            echo
+            echo '```'
+            echo "vCPU: $(nproc)"
+            free -h | head -2
+            df -h / | tail -1
+            docker version --format 'Docker Engine {{.Server.Version}}'
+            docker compose version
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          # 每 5 秒記一次：整機已用記憶體、每個容器的記憶體與 CPU。階段標記由後續步驟寫進同一個檔。
+          nohup bash -c '
+            while true; do
+              ts=$(date +%s)
+              printf "%s\t__host__\t%s\n" "$ts" "$(free -b | awk "/^Mem:/{print \$3}")"
+              docker stats --no-stream --format "{{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}" 2>/dev/null | sed "s/^/$ts\t/"
+              sleep 5
+            done >> "$METRICS/samples.tsv"' > /dev/null 2>&1 &
+          printf "%s\t__phase__\tbuild\n" "$(date +%s)" >> "$METRICS/samples.tsv"
+
+      # docs/CONTAINER_DEPLOYMENT.md「建置映像」：交付物沒有 .git，版本資訊取自 DELIVERY_INFO.json。
+      # 不用任何 build 快取，量的是客戶第一次 build 的真實時間。
+      - name: 建置映像（照文件）
+        run: |
+          set -euo pipefail
+          cd "$SRC"
+          commit=$(python3 -c 'import json; print(json.load(open("DELIVERY_INFO.json"))["source_commit"])')
+          start=$(date +%s)
+          docker build -f deploy/container/Dockerfile -t "$IMAGE" \
+            --build-arg BUILD_COMMIT="$commit" \
+            --build-arg BUILD_VERSION="$GITHUB_REF_NAME" \
+            --build-arg BUILD_TREE_CLEAN=1 .
+          echo "BUILD_SECONDS=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
+
+      # docs/CONTAINER_DEPLOYMENT.md「首次安裝」逐步照做，只填 .env.example 標【必填】的值。
+      # LLM 金鑰給假值：/readyz 只檢查設定、不呼叫 LLM；問答與批次交給下一步的示範流程（假 LLM）。
+      - name: 首次安裝（照文件）
+        run: |
+          set -euo pipefail
+          printf "%s\t__phase__\tinstall\n" "$(date +%s)" >> "$METRICS/samples.tsv"
+          cd "$SRC/deploy/compose"
+          cp .env.example .env && chmod 600 .env
+          sed -i \
+            -e "s|^REPORT_MARK_IMAGE=.*|REPORT_MARK_IMAGE=$IMAGE|" \
+            -e "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$(openssl rand -hex 24)|" \
+            -e "s|^REPORT_MARK_SESSION_SECRET=.*|REPORT_MARK_SESSION_SECRET=$(openssl rand -hex 32)|" \
+            -e "s|^OPENAI_API_KEY=.*|OPENAI_API_KEY=sk-rehearsal-not-a-real-key|" \
+            .env
+          sudo install -d -o 10001 -g 10001 -m 0750 /srv/report-mark-backups
+          docker compose run --rm migrate
+          echo 'Rehearsal2026pass' | docker compose run --rm -T web create-admin --username admin@example.com --password-stdin
+          docker compose up -d
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8097/readyz; then echo; break; fi
+            sleep 5
+          done
+          curl -fsS http://127.0.0.1:8097/readyz
+          echo
+          # 閒置量：全部起來、模型載入完之後的常駐記憶體。
+          sleep 60
+          printf "%s\t__phase__\tidle\n" "$(date +%s)" >> "$METRICS/samples.tsv"
+          sleep 30
+          docker compose ps
+          docker compose logs --no-color > "$METRICS/install-compose.log" 2>&1
+          docker system df > "$METRICS/docker-df.txt"
+
+      - name: 收掉首次安裝
+        if: always()
+        run: |
+          cd "$SRC/deploy/compose" 2>/dev/null && docker compose down -v || true
+
+      # docs/CONTAINER_DEPLOYMENT.md「示範環境」的自動化版本（scripts/e2e_compose.py），從交付物執行：
+      # 入庫、標註、摘要、簡報、問答都走一遍。開 rerank 量的是正式設定下的記憶體。
+      - name: 安裝 uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: 安裝 CJK 字型（合成語料要）
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          fc-list :lang=zh family | grep -qi "noto sans cjk"
+
+      - name: 示範流程端到端（交付物、開 rerank）
+        run: |
+          set -euo pipefail
+          cd "$SRC"
+          uv sync --frozen
+          uv run python scripts/demo_corpus.py --out "$RUNNER_TEMP/demo"
+          printf "%s\t__phase__\tdemo\n" "$(date +%s)" >> "$METRICS/samples.tsv"
+          uv run python scripts/e2e_compose.py --image "$IMAGE" --corpus "$RUNNER_TEMP/demo" --rerank
+
+      - name: 量測結果
+        if: always()
+        run: |
+          set -euo pipefail
+          printf "%s\t__phase__\tend\n" "$(date +%s)" >> "$METRICS/samples.tsv"
+          docker image ls "$IMAGE" --format '{{.Size}}' > "$METRICS/image-size.txt" || true
+          python3 - "$METRICS" >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          import collections, os, re, sys
+          d = sys.argv[1]
+          units = {"B": 1, "KiB": 1024, "MiB": 1024**2, "GiB": 1024**3, "kB": 1e3, "MB": 1e6, "GB": 1e9}
+          def size(text):
+              m = re.match(r"([\d.]+)\s*([A-Za-z]+)", text.strip())
+              return float(m.group(1)) * units.get(m.group(2), 1) if m else 0.0
+          phase, host, cont, total = "prep", collections.defaultdict(float), collections.defaultdict(float), collections.defaultdict(float)
+          per_ts = collections.defaultdict(float)
+          for line in open(os.path.join(d, "samples.tsv"), encoding="utf-8"):
+              parts = line.rstrip("\n").split("\t")
+              if len(parts) < 3:
+                  continue
+              ts, name, value = parts[0], parts[1], parts[2]
+              if name == "__phase__":
+                  phase = value
+                  continue
+              if name == "__host__":
+                  host[phase] = max(host[phase], float(value or 0))
+                  continue
+              mem = size(value.split("/")[0])
+              key = (phase, re.sub(r"^e2e-[0-9a-f]+[-_]", "", re.sub(r"^compose[-_]", "", name)))
+              cont[key] = max(cont[key], mem)
+              per_ts[(phase, ts)] += mem
+          for (p, _), v in per_ts.items():
+              total[p] = max(total[p], v)
+          gib = lambda b: f"{b / 1024**3:.2f} GiB"
+          print("### 量測結果\n")
+          print(f"- 映像 build：{int(os.environ.get('BUILD_SECONDS', 0)) // 60} 分鐘（無快取）")
+          try:
+              print(f"- 映像大小：{open(os.path.join(d, 'image-size.txt')).read().strip()}")
+          except OSError:
+              pass
+          print("\n| 階段 | 整機已用峰值 | 容器合計峰值 |\n|---|---|---|")
+          for p in ("build", "install", "idle", "demo"):
+              if p in host or p in total:
+                  print(f"| {p} | {gib(host.get(p, 0))} | {gib(total.get(p, 0))} |")
+          print("\n| 階段 | 容器 | 記憶體峰值 |\n|---|---|---|")
+          for (p, n), v in sorted(cont.items()):
+              print(f"| {p} | {n} | {gib(v)} |")
+          EOF
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: rehearsal-metrics
+          path: ${{ env.METRICS }}/
+          retention-days: 90

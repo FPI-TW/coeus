@@ -2,7 +2,7 @@ name: E2E（容器、示範 profile）
 
 # 容器端到端測試（scripts/e2e_compose.py）：以示範券商 profile（profiles/demo）把 compose 從空庫跑到問答。
 # 獨立的 workflow 檔、**不是必要檢查**：映像要 build 好幾 GB（torch＋兩份模型權重）、要十幾分鐘，
-# 不該擋住每一個 PR；分支保護的 required check 只認 ci.yml 的四個 job 名稱（這裡的 job 名稱刻意不撞名，
+# 不該擋住每一個 PR；分支保護的 required check 只認 ci.yml 的 job 名稱（這裡的 job 名稱刻意不撞名，
 # tests/test_demo_profile.py 守）。
 #
 # 假 LLM（deploy/demo/fake_llm.py）與 S3 測試伺服器（moto，Apache-2.0）都在 compose 裡，預設那一條零外連、零費用。

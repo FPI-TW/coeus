@@ -268,8 +268,10 @@ class NoRealEnvMutationTests(unittest.TestCase):
 WEB_IMPORT_ALLOWED = {
     # 產生管理端的前端 client：輸入就是 web app 的 OpenAPI。
     "scripts/gen_admin_client.py": {"web.server"},
-    # 主機信標要回報維運代理看到的服務狀態，與 web 用同一支 Unix socket client。
+    # export-omit:begin
+    # 主機信標要回報維運代理看到的服務狀態，與 web 用同一支 Unix socket client（廷豐主機層，不交付）。
     "scripts/publish_host_beacon.py": {"web.ops_client"},
+    # export-omit:end
 }
 
 
