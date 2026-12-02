@@ -67,7 +67,6 @@ from app.services.visibility import visible_report_sql
 from web import deps
 from web.errors import AppError
 from web.external_auth import require_api_client
-from web.routers.search import SEARCH_QUERY_MAX_CHARS
 
 logger = logging.getLogger(__name__)
 
@@ -307,7 +306,7 @@ def _report_payload(group) -> dict:
 
 @router.get("/external/v1/search")
 async def external_search(
-    q: str = Query(..., min_length=1, max_length=SEARCH_QUERY_MAX_CHARS),
+    q: str = Query(..., min_length=1, max_length=deps.SEARCH_QUERY_MAX_CHARS),
     limit: int = Query(10, ge=1, le=20),
     page: int = Query(1, ge=1),
     sort: Literal["relevance", "date_desc", "date_asc"] = Query("relevance"),

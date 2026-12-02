@@ -6,8 +6,8 @@
 SearchResponse/ReportListItem/ReportListResponse）只有這組用，故一併移入。
 
 檢索/嵌入/排序（hybrid_search、embed_query_cached、rank_reports、SessionFactory）
-走 web.deps，測試 patch web.deps.X 即涵蓋。DENSE_SCAN_SEARCH/LEX_CAP_SEARCH 與
-SEARCH_QUERY_MAX_CHARS 是本組設定，定義/匯入於本模組。
+走 web.deps，測試 patch web.deps.X 即涵蓋。DENSE_SCAN_SEARCH/LEX_CAP_SEARCH 是本組設定，
+定義/匯入於本模組；查詢長度上限 SEARCH_QUERY_MAX_CHARS 與對外 API 共用，在 web.deps。
 """
 import asyncio
 import logging
@@ -27,8 +27,6 @@ from web.market_scope import check_market_filter, markets_payload
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
-SEARCH_QUERY_MAX_CHARS = 500
 
 
 class Passage(BaseModel):
@@ -164,7 +162,7 @@ async def reports(
 
 @router.get("/api/search", response_model=SearchResponse)
 async def search(
-    q: str = Query(..., min_length=1, max_length=SEARCH_QUERY_MAX_CHARS),
+    q: str = Query(..., min_length=1, max_length=deps.SEARCH_QUERY_MAX_CHARS),
     market: str | None = Query(None),
     instrument_type: str | None = Query(None),
     relates_stock: bool | None = Query(None),

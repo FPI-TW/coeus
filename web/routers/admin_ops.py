@@ -35,9 +35,8 @@ from pydantic import BaseModel, ValidationError
 from app.config import get_settings
 from app.services import ops_topology
 from app.services.accounts import User
-from web import authz, deps, ops_client
+from web import authz, deps, health_probes, ops_client
 from web.errors import AppError
-from web.routers import health as health_routes
 
 logger = logging.getLogger(__name__)
 
@@ -411,7 +410,7 @@ async def get_ops_dependencies():
 @router.get("/api/admin/ops/remote-hosts", response_model=OpsRemoteHostList, dependencies=[_OPS_READ])
 async def list_ops_remote_hosts():
     """這台 web 監看的來源主機：信標的判讀、來源段最近一輪的結果與那台的服務清單。沒設定要監看時是空清單。"""
-    reading = await health_routes.feed_reading()
+    reading = await health_probes.feed_reading()
     if reading.state == "disabled":
         return OpsRemoteHostList(items=[])
     settings = get_settings()
