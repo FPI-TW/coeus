@@ -4,7 +4,7 @@
 
 1. **便宜**：不跑子行程（web 不一定能跑 git）、不打付費 API。DB 只送 `SELECT 1`、`SHOW server_version`
    與讀 `public.alembic_version`；R2 與 LLM 只**被動**讀 healthz 上一次的結論
-   （`web/routers/health.storage_snapshot`、`llm_health.cached_snapshot`，都不觸發探測）；維運代理問一次
+   （`web/health_probes.storage_snapshot`、`llm_health.cached_snapshot`，都不觸發探測）；維運代理問一次
    `list`（逾時壓到 `OPS_TIMEOUT`）。路由層整份 TTL 快取 30 秒。
 2. **不含任何祕密**：設定值一律白名單（`config_section` 逐鍵列出，沒有「把 Settings 整份倒出來」）；
    祕密只回「有沒有設」的布林值；DB 連線字串只留 `host:port/db`（`schema_migrations.target_identity`）。

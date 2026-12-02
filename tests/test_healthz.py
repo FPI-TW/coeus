@@ -13,6 +13,7 @@ os.environ.setdefault("REPORT_MARK_SESSION_SECRET", "fixed-test-secret-012345678
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from web import health_probes  # noqa: E402
 from web.routers import health  # noqa: E402
 from web.server import app  # noqa: E402
 
@@ -141,13 +142,13 @@ class HealthzStorageTests(unittest.TestCase):
     """`/healthz/storage`：R2 可達性，只回答本機直連（設計理由見 routers/health.py）。"""
 
     def setUp(self):
-        health._storage = health._STORAGE_INITIAL
-        health._storage_task = None
+        health_probes._storage = health_probes._STORAGE_INITIAL
+        health_probes._storage_task = None
 
     tearDown = setUp
 
     def _with(self, storage):
-        return patch.object(health, "get_object_storage", lambda: storage)
+        return patch.object(health_probes, "get_object_storage", lambda: storage)
 
     def test_only_direct_loopback_gets_an_answer(self):
         """它在 auth 白名單裡，所以『對外等於不存在』要靠 handler 自己守住。"""
@@ -183,7 +184,7 @@ class HealthzStorageTests(unittest.TestCase):
         with self._with(storage):
             c = _local()
             first = c.get("/healthz/storage")
-            health._storage = health._storage._replace(expires_at=0.0)  # 失敗 TTL 到期
+            health_probes._storage = health_probes._storage._replace(expires_at=0.0)  # 失敗 TTL 到期
             second = c.get("/healthz/storage")
         self.assertEqual((first.status_code, first.json()), (200, {"storage": "unknown"}))
         self.assertEqual((second.status_code, second.json()), (503, {"storage": "degraded"}))
@@ -195,15 +196,15 @@ class HealthzStorageTests(unittest.TestCase):
             c = _local()
             c.get("/healthz/storage")
             storage.fail = False
-            health._storage = health._storage._replace(expires_at=0.0)
+            health_probes._storage = health_probes._storage._replace(expires_at=0.0)
             r = c.get("/healthz/storage")
         self.assertEqual((r.status_code, r.json()), (200, {"storage": "ok"}))
-        self.assertEqual(health._storage.consecutive_failures, 0)
+        self.assertEqual(health_probes._storage.consecutive_failures, 0)
 
     def test_healthz_itself_is_untouched_by_storage_failure(self):
         """R2 掛掉時檢索、問答、雷達都還活著：對外的 /healthz 不得因此變 503。"""
         health._cache = (0.0, False)
-        health._storage = health._StorageState("degraded", 5, float("inf"))
+        health_probes._storage = health_probes._StorageState("degraded", 5, float("inf"))
         with self._with(_Storage(fail=True)), \
                 patch.object(health.deps, "SessionFactory", lambda: _FakeSession()):
             r = _client().get("/healthz")

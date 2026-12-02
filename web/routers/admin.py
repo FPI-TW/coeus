@@ -25,9 +25,6 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from pydantic import BaseModel, Field, StringConstraints
 
 from app.services.accounts import (
-    AUDIT_PREFIX_MAX_CHARS,
-    AUDIT_PREFIX_MAX_COUNT,
-    AUDIT_PREFIX_PATTERN,
     BULK_MAX_USERS,
     AccountDeletedError,
     AccountError,
@@ -45,8 +42,9 @@ from app.services.accounts import (
     UserNotFoundError,
 )
 from web import authz, deps
+from web.admin_listing import AUDIT_EXCLUDE_PREFIX_QUERY, AUDIT_PREFIX_QUERY, AuditPrefix
+from web.elevation import ElevateRequest, ElevateResponse, perform_elevation
 from web.errors import AppError
-from web.routers.account_security import ElevateRequest, ElevateResponse, perform_elevation
 
 logger = logging.getLogger(__name__)
 
@@ -58,19 +56,6 @@ GrantableScope = Literal["qa_content.read", "ops.operate", "api_clients.manage"]
 
 _ACCOUNTS = Depends(authz.require_scope("accounts.manage"))
 _AUDIT = Depends(authz.require_scope("audit.read"))
-
-# 稽核清單的 action 前綴篩選（`prefix=user.&prefix=ops.`，可重複）。規則的唯一定義在 accounts.py；
-# 匯出（admin_exports.py 的 audit.csv）收同一組參數，畫面上的篩選與下載的內容才對得上。
-AuditPrefix = Annotated[
-    str, StringConstraints(min_length=1, max_length=AUDIT_PREFIX_MAX_CHARS, pattern=AUDIT_PREFIX_PATTERN),
-]
-AUDIT_PREFIX_QUERY = Query(
-    None, max_length=AUDIT_PREFIX_MAX_COUNT, description="只列 action 以其中任一個開頭的紀錄（可重複）",
-)
-AUDIT_EXCLUDE_PREFIX_QUERY = Query(
-    None, max_length=AUDIT_PREFIX_MAX_COUNT, description="不列 action 以其中任一個開頭的紀錄（可重複）",
-)
-
 
 class UserItem(BaseModel):
     id: str
@@ -349,7 +334,7 @@ async def set_privileges(user_id: str, body: PrivilegesRequest, actor: User = De
 async def elevate(body: ElevateRequest, request: Request, actor: User = Depends(authz.current_user)):
     """重新驗證密碼（帳號開了 TOTP 時＋驗證碼），取得 10 分鐘的權限提升（綁在目前這個 session）。
 
-    實作與 POST /api/me/elevate 共用（`account_security.perform_elevation`）；與登入共用每 IP 失敗限流。
+    實作與 POST /api/me/elevate 共用（`web/elevation.py` 的 `perform_elevation`）；與登入共用每 IP 失敗限流。
     """
     result = await perform_elevation(request, actor, body.password, body.code)
     _log(actor, "session.elevate", actor.username)

@@ -22,9 +22,8 @@ from fake_accounts import FakeAccounts, install
 from fastapi.testclient import TestClient
 
 from app.services import db, diagnostics, llm_health, llm_http
-from web import auth, deps, ops_client
+from web import auth, deps, health_probes, ops_client
 from web.routers import admin_diagnostics
-from web.routers import health as health_routes
 from web.server import app
 
 ADMIN_PW = "root-password-1"
@@ -330,7 +329,7 @@ class FailureTests(_Base):
                 self.assertNotIn("/secret/path", r.text)
 
     def test_cached_health_snapshots_failing(self):
-        with mock.patch.object(health_routes, "storage_snapshot", side_effect=OSError("x")), \
+        with mock.patch.object(health_probes, "storage_snapshot", side_effect=OSError("x")), \
                 mock.patch.object(llm_health, "cached_snapshot", side_effect=ValueError("y")):
             d = self.login().get(PATH).json()
         self.assertEqual((d["checks"]["storage"]["state"], d["checks"]["storage"]["error"]), ("unknown", "OSError"))
@@ -356,12 +355,12 @@ class PassiveHealthTests(unittest.TestCase):
             def ping(self):
                 raise AssertionError("不得探測 R2")
 
-        with mock.patch.object(health_routes, "get_object_storage", lambda: _Storage()), \
-                mock.patch.object(health_routes, "_storage", health_routes._STORAGE_INITIAL):
-            self.assertEqual(health_routes.storage_snapshot()["state"], "unknown")
-            ok = health_routes._StorageState("ok", 0, health_routes.time.monotonic() + 290)
-            with mock.patch.object(health_routes, "_storage", ok):
-                snap = health_routes.storage_snapshot()
+        with mock.patch.object(health_probes, "get_object_storage", lambda: _Storage()), \
+                mock.patch.object(health_probes, "_storage", health_probes._STORAGE_INITIAL):
+            self.assertEqual(health_probes.storage_snapshot()["state"], "unknown")
+            ok = health_probes._StorageState("ok", 0, health_probes.time.monotonic() + 290)
+            with mock.patch.object(health_probes, "_storage", ok):
+                snap = health_probes.storage_snapshot()
         self.assertEqual((snap["state"], snap["last_probe_ok"]), ("ok", True))
         self.assertAlmostEqual(snap["last_probe_age_s"], 10, delta=2)
 

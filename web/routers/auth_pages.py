@@ -54,25 +54,11 @@ from app.profile import get_profile
 from app.services import accounts, security_ops
 from app.services.accounts import User
 from web import auth, authz, deps
-from web.routers.branding import branding_payload
+from web.branding_payload import branding_payload
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
-
-def _safe_next(raw: str | None) -> str:
-    """只接受同源相對路徑：必須以單一 '/' 開頭，拒絕 //、/\\、schema URL、控制字元（含 CRLF）。否則回 '/'。"""
-    if not raw or not raw.startswith("/"):
-        return "/"
-    if raw.startswith("//") or raw.startswith("/\\"):
-        return "/"
-    if "://" in raw:
-        return "/"
-    # 拒絕所有 C0 控制字元（含 CR/LF/TAB/NUL）與 DEL，使白名單自身完備（縱深防禦）
-    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
-        return "/"
-    return raw
 
 
 # 介面語系的 cookie（SPA 切換語言時寫，見 frontend/src/i18n/index.ts）；登入頁在 SPA 之外，靠它知道使用者選過什麼。
@@ -246,7 +232,7 @@ async def _login_totp_step(request: Request, code: str, nxt: str, err_q: str, no
 
 @router.get("/login")
 async def login_page(request: Request):
-    nxt = _safe_next(request.query_params.get("next"))
+    nxt = auth.safe_next(request.query_params.get("next"))
     locale, remember = login_locale(request)
     if await _cookie_user(request) is not None:
         resp = RedirectResponse(nxt, status_code=302)
@@ -267,7 +253,7 @@ async def login_submit(
     step: str = Form(""),
     code: str = Form(""),
 ):
-    nxt = _safe_next(next)
+    nxt = auth.safe_next(next)
     err_q = "&next=" + quote(nxt, safe="") if nxt != "/" else ""
     now = int(time.time())
     ip = auth.client_ip(request)

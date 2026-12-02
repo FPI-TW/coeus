@@ -282,6 +282,7 @@ include = [
   "tests/test_review_db.py",
   "tests/test_review_extraction_golden.py",
   "tests/test_router_helpers.py",
+  "tests/test_router_imports.py",
   "tests/test_rows.py",
   "tests/test_run_ingest_object_storage.py",
   "tests/test_run_ragas.py",

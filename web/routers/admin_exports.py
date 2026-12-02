@@ -41,10 +41,18 @@ from app.services.ops_monitoring import (
     JOB_MAX_WINDOW,
 )
 from web import authz, deps
+from web.admin_listing import (
+    AUDIT_EXCLUDE_PREFIX_QUERY,
+    AUDIT_PREFIX_QUERY,
+    AuditPrefix,
+    IncidentStatus,
+    JobState,
+    incident_row,
+    job_item,
+    window,
+)
 from web.csv_export import CsvResponse, csv_response
 from web.errors import AppError
-from web.routers.admin import AUDIT_EXCLUDE_PREFIX_QUERY, AUDIT_PREFIX_QUERY, AuditPrefix
-from web.routers.admin_monitoring import IncidentStatus, JobState, _incident, _job, _window
 
 logger = logging.getLogger(__name__)
 
@@ -163,12 +171,12 @@ async def export_incidents(
     actor: User = Depends(authz.current_user),
 ):
     """事件清單（依開場時間新→舊；篩選與窗期同 `/api/admin/incidents`：預設最近 30 天、最多 366 天）。"""
-    since_used, until_used = _window(since, until, INCIDENT_DEFAULT_WINDOW, INCIDENT_MAX_WINDOW)
+    since_used, until_used = window(since, until, INCIDENT_DEFAULT_WINDOW, INCIDENT_MAX_WINDOW)
     async with deps.SessionFactory() as session:
         total, items = await deps.ops_monitoring.list_incidents(
             session, since=since_used, until=until_used, status=status, component=component, limit=limit, offset=0,
         )
-    rows = [_incident(r) for r in items]
+    rows = [incident_row(r) for r in items]
     filters = {"status": status, "component": component, "since": _iso(since_used), "until": _iso(until_used),
                "limit": limit}
     return await _finish(actor, "incidents", filters, INCIDENT_COLUMNS, rows, truncated=total > len(rows))
@@ -186,13 +194,13 @@ async def export_jobs(
     actor: User = Depends(authz.current_user),
 ):
     """排程工作的執行紀錄（依開始時間新→舊；篩選與窗期同 `/api/admin/jobs`：預設最近 7 天、最多 90 天）。"""
-    since_used, until_used = _window(since, until, JOB_DEFAULT_WINDOW, JOB_MAX_WINDOW)
+    since_used, until_used = window(since, until, JOB_DEFAULT_WINDOW, JOB_MAX_WINDOW)
     async with deps.SessionFactory() as session:
         total, items = await deps.ops_monitoring.list_jobs(
             session, since=since_used, until=until_used, service=service, unit=unit, state=state, result=result,
             limit=limit, offset=0,
         )
-    rows = [_job(r).model_dump() for r in items]
+    rows = [job_item(r).model_dump() for r in items]
     filters = {"service": service, "unit": unit, "state": state, "result": result, "since": _iso(since_used),
                "until": _iso(until_used), "limit": limit}
     return await _finish(actor, "jobs", filters, JOB_COLUMNS, rows, truncated=total > len(rows))

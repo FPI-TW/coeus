@@ -42,25 +42,21 @@ from app.services.ops_monitoring import (
     OBSERVATION_DEFAULT_WINDOW,
     OBSERVATION_MAX_LIMIT,
     OBSERVATION_MAX_WINDOW,
-    resolve_window,
 )
 from app.services.ops_rollup import pick_resolution
 from web import authz, deps
+from web.admin_listing import IncidentStatus, JobItem, JobState, incident_row, iso, job_item, window
 from web.errors import AppError
 
 router = APIRouter(dependencies=[Depends(authz.require_admin)])
 
 _OPS_READ = Depends(authz.require_scope("ops.read"))
 
-# 與 revision 0005 的 CHECK 逐字一致。
-JobState = Literal["running", "finished", "lost"]
-ExecMainCode = Literal["exited", "killed", "dumped"]
 Scope = Literal["host", "container", "service"]
 # 與 app/services/ops_rollup.py 的 RESOLUTIONS 一致。
 Resolution = Literal["raw", "5m", "1h"]
 # 與 revision 0006 的 CHECK 逐字一致；前端 zod 型別由 gen_admin_client.py 從這裡產生。
 IncidentKind = Literal["service", "monitor_blind"]
-IncidentStatus = Literal["firing", "resolved", "lost"]
 IncidentSeverity = Literal["CRITICAL", "WARNING"]
 EventAction = Literal["FIRING", "REMINDER", "ESCALATED", "RESOLVED"]
 EventSeverity = Literal["CRITICAL", "WARNING", "RESOLVED"]
@@ -69,21 +65,6 @@ MAX_JOB_OFFSET = 10000
 MAX_INCIDENT_OFFSET = 10000
 INCIDENT_TREND_DEFAULT_WINDOW = timedelta(days=90)
 IncidentId = Annotated[str, Path(min_length=1, max_length=300, pattern=r"^[A-Za-z0-9_.:-]+$")]
-
-
-class JobItem(BaseModel):
-    host: str
-    unit: str
-    service: str | None = None
-    invocation_id: str
-    state: JobState
-    started_at: str
-    finished_at: str | None = None
-    duration_seconds: float | None = None
-    result: str | None = None
-    exit_status: int | None = None
-    exec_main_code: ExecMainCode | None = None
-    last_seen_at: str
 
 
 class JobListResponse(BaseModel):
@@ -232,38 +213,10 @@ class IncidentTrendsResponse(BaseModel):
 # ── 輔助函式一律放在所有 @router.* 裝飾器之上 ──────────────────────────────
 
 
-def _iso(v) -> str | None:
-    return v.isoformat() if hasattr(v, "isoformat") else (str(v) if v is not None else None)
-
-
-def _window(since: datetime | None, until: datetime | None, default: timedelta,
-            maximum: timedelta, *, now: datetime | None = None) -> tuple[datetime, datetime]:
-    since, until = resolve_window(since, until, default, now=now)
-    if since > until:
-        raise AppError(400, "invalid_params", "since 不可晚於 until")
-    if until - since > maximum:
-        raise AppError(400, "invalid_params", f"時間範圍最多 {maximum.days} 天")
-    return since, until
-
-
-def _job(row: dict) -> JobItem:
-    started, finished = row["started_at"], row.get("finished_at")
-    duration = (finished - started).total_seconds() if finished is not None else None
-    return JobItem(**{**row, "started_at": _iso(started), "finished_at": _iso(finished),
-                      "last_seen_at": _iso(row["last_seen_at"]), "duration_seconds": duration})
-
-
-def _incident(row: dict) -> dict:
-    opened, resolved = row["opened_at"], row.get("resolved_at")
-    return {**row, "opened_at": _iso(opened), "last_event_at": _iso(row["last_event_at"]),
-            "resolved_at": _iso(resolved),
-            "duration_seconds": (resolved - opened).total_seconds() if resolved is not None else None}
-
-
 def _incident_event(row: dict) -> IncidentEventItem:
-    return IncidentEventItem(**{**row, "occurred_at": _iso(row["occurred_at"]),
-                                "journal_since": _iso(row.get("journal_since")),
-                                "journal_until": _iso(row.get("journal_until"))})
+    return IncidentEventItem(**{**row, "occurred_at": iso(row["occurred_at"]),
+                                "journal_since": iso(row.get("journal_since")),
+                                "journal_until": iso(row.get("journal_until"))})
 
 
 @router.get("/api/admin/jobs", response_model=JobListResponse, dependencies=[_OPS_READ])
@@ -279,7 +232,7 @@ async def list_jobs(
 ):
     """批次 oneshot 的執行紀錄（依開始時間新→舊）。`result` 是 systemd 的 Result（`success`、`exit-code`…）；
     `state=lost` 是沒觀測到結束、之後已有新一輪開始的那一次（結果不明）。"""
-    since_used, until_used = _window(since, until, JOB_DEFAULT_WINDOW, JOB_MAX_WINDOW)
+    since_used, until_used = window(since, until, JOB_DEFAULT_WINDOW, JOB_MAX_WINDOW)
     async with deps.SessionFactory() as session:
         total, rows = await deps.ops_monitoring.list_jobs(
             session, since=since_used, until=until_used, service=service, unit=unit, state=state, result=result,
@@ -288,8 +241,8 @@ async def list_jobs(
     next_offset = offset + len(rows)
     has_more = next_offset < total
     return JobListResponse(
-        since=_iso(since_used), until=_iso(until_used), total=total, limit=limit, offset=offset, has_more=has_more,
-        next_offset=next_offset if has_more else None, items=[_job(r) for r in rows],
+        since=iso(since_used), until=iso(until_used), total=total, limit=limit, offset=offset, has_more=has_more,
+        next_offset=next_offset if has_more else None, items=[job_item(r) for r in rows],
     )
 
 
@@ -305,7 +258,7 @@ async def list_observations(
     """觀測值（新→舊，最多 `limit` 筆，超過時 `truncated=true`）。沒給 `since` 時取 `until`（預設現在）前一小時。
     粒度依 `since` 距今自動選（24 小時內 `raw`、7 天內 `5m`、更早 `1h`），回應的 `resolution` 標示實際用的。"""
     now = datetime.now(timezone.utc)
-    since_used, until_used = _window(since, until, OBSERVATION_DEFAULT_WINDOW, OBSERVATION_MAX_WINDOW, now=now)
+    since_used, until_used = window(since, until, OBSERVATION_DEFAULT_WINDOW, OBSERVATION_MAX_WINDOW, now=now)
     resolution = pick_resolution(since_used, now)
     async with deps.SessionFactory() as session:
         truncated, rows = await deps.ops_monitoring.list_observations(
@@ -313,8 +266,8 @@ async def list_observations(
             resolution=resolution,
         )
     return ObservationListResponse(
-        since=_iso(since_used), until=_iso(until_used), limit=limit, truncated=truncated, resolution=resolution,
-        items=[ObservationItem(**{**r, "observed_at": _iso(r["observed_at"])}) for r in rows],
+        since=iso(since_used), until=iso(until_used), limit=limit, truncated=truncated, resolution=resolution,
+        items=[ObservationItem(**{**r, "observed_at": iso(r["observed_at"])}) for r in rows],
     )
 
 
@@ -329,7 +282,7 @@ async def list_incidents(
 ):
     """P5 事件的投影（依開場時間新→舊）。`since`／`until` 取與區間重疊的事件：還在 firing 的一律算，resolved 看
     恢復時間，lost（沒收到 RESOLVED、同元件已有更晚的事件，結束時間不明）看最後一則轉換。"""
-    since_used, until_used = _window(since, until, INCIDENT_DEFAULT_WINDOW, INCIDENT_MAX_WINDOW)
+    since_used, until_used = window(since, until, INCIDENT_DEFAULT_WINDOW, INCIDENT_MAX_WINDOW)
     async with deps.SessionFactory() as session:
         total, rows = await deps.ops_monitoring.list_incidents(
             session, since=since_used, until=until_used, status=status, component=component, limit=limit,
@@ -338,8 +291,8 @@ async def list_incidents(
     next_offset = offset + len(rows)
     has_more = next_offset < total
     return IncidentListResponse(
-        since=_iso(since_used), until=_iso(until_used), total=total, limit=limit, offset=offset, has_more=has_more,
-        next_offset=next_offset if has_more else None, items=[IncidentItem(**_incident(r)) for r in rows],
+        since=iso(since_used), until=iso(until_used), total=total, limit=limit, offset=offset, has_more=has_more,
+        next_offset=next_offset if has_more else None, items=[IncidentItem(**incident_row(r)) for r in rows],
     )
 
 
@@ -352,15 +305,15 @@ async def get_incident_trends(
     件數；整體與各元件的件數、MTTR、持續時間 p50／p90（只算 resolved；`lost` 結束時間不明，只計件數）；最常見的
     10 個 reason。另附各 unit 在 `until` 前 90 天內的執行次數與失敗率（finished 而 Result 不是 success 算失敗，
     分母是 finished；lost／running 另列）。範圍顛倒或過長 400 `invalid_params`。"""
-    since_used, until_used = _window(since, until, INCIDENT_TREND_DEFAULT_WINDOW, INCIDENT_MAX_WINDOW)
+    since_used, until_used = window(since, until, INCIDENT_TREND_DEFAULT_WINDOW, INCIDENT_MAX_WINDOW)
     jobs_since = until_used - JOB_TREND_WINDOW
     async with deps.SessionFactory() as session:
         trends = await deps.db_insights.incident_trends(session, since=since_used, until=until_used)
         jobs = await deps.db_insights.job_failure_rates(session, since=jobs_since, until=until_used)
     return IncidentTrendsResponse(
-        since=_iso(since_used), until=_iso(until_used), weeks=trends["weeks"], summary=trends["summary"],
+        since=iso(since_used), until=iso(until_used), weeks=trends["weeks"], summary=trends["summary"],
         by_component=trends["by_component"], top_reasons=trends["top_reasons"],
-        jobs_since=_iso(jobs_since), jobs_until=_iso(until_used), jobs=jobs,
+        jobs_since=iso(jobs_since), jobs_until=iso(until_used), jobs=jobs,
     )
 
 
@@ -372,4 +325,4 @@ async def get_incident(incident_id: IncidentId):
         row, events, truncated = await deps.ops_monitoring.get_incident(session, incident_id)
     if row is None:
         raise AppError(404, "not_found", "找不到這個事件")
-    return IncidentDetail(**_incident(row), events=[_incident_event(e) for e in events], events_truncated=truncated)
+    return IncidentDetail(**incident_row(row), events=[_incident_event(e) for e in events], events_truncated=truncated)

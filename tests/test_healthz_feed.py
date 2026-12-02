@@ -18,8 +18,7 @@ from fastapi.testclient import TestClient
 
 from app.config import get_settings
 from app.services import host_beacon
-from web import auth
-from web.routers import health
+from web import auth, health_probes
 from web.server import _AUTH_ALLOWLIST, app
 
 NOW = datetime(2026, 10, 12, 8, 0, tzinfo=timezone.utc)
@@ -38,7 +37,7 @@ def _reading(state: str = "ok", **kw) -> host_beacon.Reading:
 
 
 def _watching(name: str = "office"):
-    return mock.patch.object(health, "get_settings",
+    return mock.patch.object(health_probes, "get_settings",
                              return_value=dataclasses.replace(get_settings(), host_beacon_watch=name))
 
 
@@ -74,7 +73,7 @@ class HealthzFeedTests(unittest.TestCase):
 
     def test_every_alert_state_is_503_and_names_only_the_state(self):
         for state in host_beacon.ALERT_STATES:
-            health._FEED_CACHE.clear()
+            health_probes._FEED_CACHE.clear()
             with self.subTest(state=state):
                 r, _ = self._get(_reading(state, error="內部細節"))
                 self.assertEqual((r.status_code, r.json()), (503, {"feed": state}))
@@ -114,13 +113,14 @@ class FeedReadingTimeoutTests(unittest.IsolatedAsyncioTestCase):
             release.wait(10)
             return _reading("stale")
 
-        health._FEED_CACHE.clear()
-        with _watching(), mock.patch.object(host_beacon, "read", slow), mock.patch.object(health, "_FEED_WAIT", 0.05):
+        health_probes._FEED_CACHE.clear()
+        with _watching(), mock.patch.object(host_beacon, "read", slow), \
+                mock.patch.object(health_probes, "_FEED_WAIT", 0.05):
             started = time.monotonic()
-            reading = await health.feed_reading()
+            reading = await health_probes.feed_reading()
             elapsed = time.monotonic() - started
             # 逾時的結論照樣快取：下一個請求不再堆一條執行緒。
-            again = await health.feed_reading()
+            again = await health_probes.feed_reading()
         release.set()
         self.assertEqual((reading.state, reading.error), ("unknown", "R2 讀取逾時"))
         self.assertLess(elapsed, 5)
