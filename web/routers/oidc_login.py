@@ -32,7 +32,6 @@ from fastapi.responses import RedirectResponse
 from app.config import get_settings
 from app.services import oidc, security_ops
 from web import auth, deps
-from web.routers import auth_pages
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +77,7 @@ async def oidc_start(request: Request):
     settings = _settings()
     now = int(time.time())
     ip = auth.client_ip(request)
-    nxt = auth_pages._safe_next(request.query_params.get("next"))
+    nxt = auth.safe_next(request.query_params.get("next"))
     intent = "elevate" if request.query_params.get("intent") == "elevate" else "login"
     if not auth.login_allowed(request):
         await security_ops.note_throttled(deps.accounts, security_ops.INSECURE_TALLY, ip)

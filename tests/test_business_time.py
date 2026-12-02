@@ -295,7 +295,7 @@ class BrandingTimezoneTests(_ProfileCase):
     LOCALE = '[locale]\ntimezone = "Asia/Hong_Kong"\ntimezone_label = "香港"\ntimezone_label_en = "Hong Kong"\n'
 
     def test_branding_hands_timezone_to_the_frontend(self):
-        from web.routers.branding import branding_payload
+        from web.branding_payload import branding_payload
 
         self.assertEqual(branding_payload()["timezone"],
                          {"name": "Asia/Hong_Kong", "label": "香港", "label_en": "Hong Kong"})

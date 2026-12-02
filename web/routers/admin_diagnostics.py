@@ -2,7 +2,7 @@
 
 限管理員＋`ops.read`，唯讀。內容與「便宜、不含祕密」的兩條鐵律在 `app/services/diagnostics.py`；這裡只做
 授權、TTL 快取（30 秒，`web/ttl_cache.py`）與回應 model。每一段各自帶 `error`（只記例外型別），某段失敗
-整頁照樣 200。R2 與 LLM 只被動讀 healthz 上一次的結論（`health.storage_snapshot`、
+整頁照樣 200。R2 與 LLM 只被動讀 healthz 上一次的結論（`health_probes.storage_snapshot`、
 `llm_health.cached_snapshot`），診斷頁不會多打付費 API。
 
 服務函式經 `deps.diagnostics` 呼叫（測試的替換點）。輔助函式一律放在 `@router` 裝飾器之上。
@@ -15,8 +15,7 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 
 from app.services import db, llm_health
-from web import authz, concurrency, deps, ops_client
-from web.routers import health as health_routes
+from web import authz, concurrency, deps, health_probes, ops_client
 from web.ttl_cache import TTLCache
 
 router = APIRouter(dependencies=[Depends(authz.require_admin)])
@@ -261,7 +260,7 @@ async def _build(request: Request) -> DiagnosticsResponse:
         engine=db.engine,
         warmup_task=getattr(request.app.state, "embed_warmup_task", None),
         gates=concurrency.registered_gates(),
-        storage_snapshot=health_routes.storage_snapshot,
+        storage_snapshot=health_probes.storage_snapshot,
         llm_snapshot=llm_health.cached_snapshot,
         ops_client_factory=ops_client.default_client,
     )

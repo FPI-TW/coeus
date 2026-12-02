@@ -2,7 +2,7 @@
 
 ## 分工
 
-- `web/routers/auth_pages.py`、`web/routers/account_security.py`：登入、登出、權限提升的結果經
+- `web/routers/auth_pages.py`、`web/elevation.py`：登入、登出、權限提升的結果經
   `record_event`（fail-open）寫 `research.auth_event`。
 - `web/routers/admin_security.py`：`/api/admin/security/*`——事件清單、可疑 IP、session 總覽與撤銷、
   高風險時間線、稽核鏈、TOTP 採用率。
