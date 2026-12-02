@@ -421,6 +421,7 @@ files = [
   "tests/test_db_snapshot.py",
   "tests/test_docs_contract.py",
   "tests/test_eval_extraction.py",
+  "tests/test_env_loading.py",
   "tests/test_eval_gate.py",
   "tests/test_external_auth.py",
   "tests/test_healthz_llm.py",
