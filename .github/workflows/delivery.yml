@@ -45,6 +45,30 @@ jobs:
       - name: 安裝 Python 與相依套件
         run: uv sync --frozen
 
+      # 交付版的抽取層測試用 weasyprint 現場渲染中文 PDF，沒有 CJK 字型時版面層抽不回中文、退回 pypdf，
+      # 那幾題會紅（不是 skip）。與 ci.yml 後端 job 共用同一個 .deb 快取 key：三道逾時的理由見那裡的同名步驟。
+      - name: 還原 CJK 字型 .deb 快取
+        uses: actions/cache@v6
+        timeout-minutes: 5
+        with:
+          path: ~/deb-cache
+          key: noto-cjk-deb-${{ runner.os }}-${{ runner.arch }}-v1
+
+      - name: 安裝 CJK 字型
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          DEB_DIR="$HOME/deb-cache"; PKG=fonts-noto-cjk
+          mkdir -p "$DEB_DIR"
+          if ! compgen -G "$DEB_DIR/${PKG}_*.deb" > /dev/null; then
+            APT_OPTS=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+            sudo apt-get update -qq "${APT_OPTS[@]}"
+            ( cd "$DEB_DIR" && timeout 240 apt-get download "$PKG" "${APT_OPTS[@]}" )
+          fi
+          sudo dpkg -i "$DEB_DIR/${PKG}"_*.deb || sudo apt-get -y -f install
+          sudo fc-cache -f > /dev/null
+          fc-list :lang=zh family | grep -qi "noto sans cjk" || { echo "::error::找不到 Noto Sans CJK"; exit 1; }
+
       # --frontend 會在交付版的 frontend/ 裡 npm ci、typecheck、build、vitest。
       - uses: actions/setup-node@v7
         with:
