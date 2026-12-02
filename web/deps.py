@@ -56,6 +56,9 @@ def _sse(event: str, data: object) -> str:
 
 SSE_HEARTBEAT_INTERVAL = float(os.getenv("SSE_HEARTBEAT_INTERVAL", "20"))
 
+# 檢索查詢字串的長度上限：`/api/search` 與對外的 `/external/v1/search` 收同一個值。
+SEARCH_QUERY_MAX_CHARS = 500
+
 
 async def _with_heartbeat(gen, interval: float = SSE_HEARTBEAT_INTERVAL):
     """事件之間插入 SSE 註解心跳，避免長靜默被反向代理切斷連線。

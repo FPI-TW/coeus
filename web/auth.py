@@ -450,3 +450,20 @@ def allow_insecure_local(request) -> bool:
 
 def login_allowed(request) -> bool:
     return request_is_secure(request) or allow_insecure_local(request)
+
+
+def safe_next(raw: str | None) -> str:
+    """登入後導回的目的地（`next`；密碼登入與 OIDC 登入共用）。
+
+    只接受同源相對路徑：必須以單一 '/' 開頭，拒絕 //、/\\、schema URL、控制字元（含 CRLF）。否則回 '/'。
+    """
+    if not raw or not raw.startswith("/"):
+        return "/"
+    if raw.startswith("//") or raw.startswith("/\\"):
+        return "/"
+    if "://" in raw:
+        return "/"
+    # 拒絕所有 C0 控制字元（含 CR/LF/TAB/NUL）與 DEL，使白名單自身完備（縱深防禦）
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        return "/"
+    return raw

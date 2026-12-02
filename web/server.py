@@ -498,7 +498,7 @@ spa_routes.configure(app)
 
 # 既有測試以 from web.server import 取用的符號，於拆分後在此 re-export。
 SPA_DIST = spa_routes.SPA_DIST
-_safe_next = auth_pages_routes._safe_next
+_safe_next = auth.safe_next
 
 
 
