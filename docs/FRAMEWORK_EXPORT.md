@@ -72,6 +72,17 @@ DELIVERY_INFO.json 記 `source_commit`、`source_tree`、`source_commit_date`、
 
 CI 的 `交付打包驗證（make export）` job（`.github/workflows/ci.yml`，非必要檢查）對每個 PR 的合併 commit 跑同一套驗證（不帶 `--frontend`：`frontend/` 原樣交付，前端 job 已驗過）。只在源頭 repo 的測試白名單、文件或清單改動，常常是源頭綠、交付版紅，這個 job 先在 PR 上攔下來。交付版的 `ci.yml` 以 `export-omit` 拿掉這個 job（打包工具不交付）。
 
+## 發版
+
+1. 要交付的 commit 在 main 上、CI 全綠。
+2. 打 tag 並推上去：`git tag -a v<版本> -m "<說明>" <commit> && git push origin v<版本>`。版本號用 `v<主>.<次>.<修>`，候選版加 `-rc.<n>`；乾淨機器的演練通過、確認沒問題，才在同一個 commit 打不帶 `-rc` 的正式版。
+3. 推 tag 會觸發 `.github/workflows/delivery.yml`（也可以手動觸發，或改到這個檔的 PR 會跑）：
+   - `打包交付物（含前端驗證）`：`export_framework.py --commit <tag 的 commit> --frontend`，tarball、`.sha256` 與收據存成 artifact `delivery`（保留 90 天）。
+   - `乾淨機器安裝演練（只用交付物）`：全新的 runner、**不 checkout repo**，只下載 artifact，核對雜湊後解開，照 `docs/CONTAINER_DEPLOYMENT.md` 從頭來：不用快取 build 映像（版本資訊取自交付包的 DELIVERY_INFO.json）→「首次安裝」逐步照做（只填【必填】，LLM 金鑰給假值，`/readyz` 必須 200）→ 收掉 → 以交付物的 `scripts/e2e_compose.py --rerank` 跑示範流程。全程每 5 秒取樣整機與各容器的記憶體，結果寫在 run 的摘要（build 時間、映像大小、各階段整機與容器的記憶體峰值），原始取樣存成 artifact `rehearsal-metrics`。
+4. 交付給客戶的是 artifact `delivery` 裡的 tarball 與 `.sha256`；收據留在源頭對帳。也可以在本機以 `make export EXPORT_ARGS="--commit v<版本> --frontend"` 重打，同一個 commit 逐位元組相同。
+
+演練機器是 GitHub 的 `ubuntu-latest`（4 vCPU／16 GB），量到的記憶體峰值是 16 GB 機器上的數字；客戶的機器更小時，以這份數字加上 `docs/CAPACITY.md` 的方法估。
+
 ## 新增檔案或測試時
 
 - 新檔案：在 `deploy/OWNERSHIP.toml`（`deploy/`、`scripts/`、`ops_agent/`）或 `deploy/EXPORT.toml` 歸類。整個目錄規則涵蓋的（例如 `app/`）不必列。

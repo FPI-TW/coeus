@@ -40,6 +40,7 @@ docker build -f deploy/container/Dockerfile -t report-mark:<版本> \
 ```
 
 - 三個 `BUILD_*` 是版本對帳用（見「監控對接」的版本對帳）：映像不帶 `.git`，commit、版本 tag、建置時工作樹是否乾淨只能在 build 時傳進來，寫在映像的 `/app/build_info.json`。不給也能 build，管理後台只會顯示「建置時未提供」。
+- 從交付的原始碼包（沒有 `.git`）直接 build 時，上面的 `git` 指令拿不到值：`BUILD_COMMIT` 改填交付包根目錄 DELIVERY_INFO.json 的 `source_commit`、`BUILD_VERSION` 填交付的版本號、`BUILD_TREE_CLEAN=1`；之後把原始碼納入自己的 git 管理，就照上面的指令。
 
 - build 需要網路（npm、PyPI、download.pytorch.org、Hugging Face、supercronic 與 uv 的發布檔）；**執行期不需要**。離線環境可在有網路的機器 build、`docker save`／`docker load` 搬進去，或推到內部 registry。
 - 權重：嵌入用 `app/services/embed.py` 的 `MODEL_NAME`（BGE-M3），rerank 用 build arg `RERANK_MODEL`（預設與 `app/config.py` 相同）。改 rerank 模型要重 build，執行期的 `RERANK_MODEL` 也設同一個值。

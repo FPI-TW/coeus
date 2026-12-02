@@ -338,6 +338,7 @@ exclude = [
   # 源頭 repo 的 gitleaks 豁免：逐筆釘的是本 repo 歷史裡的 commit 指紋，交付物沒有這段歷史
   ".gitleaksignore",
   # 交付流程本身（源頭 repo 專用）
+  ".github/workflows/delivery.yml",
   "docs/FRAMEWORK_EXPORT.md",
   "tests/test_export_manifest.py",
   # 廷豐主機的部署現況與維運程序
