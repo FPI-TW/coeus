@@ -2627,9 +2627,10 @@ async def answer_question(
 
     # 既有 RAG 路徑（embed+檢索+build_context 收斂於 retrieve_context；函式內 import
     # 避免頂層循環 import——retrieval_pipeline 於頂層 import 本模組）
-    from app.services.retrieval_pipeline import ask_rerank_top_m, retrieve_context
+    from app.services.retrieval_pipeline import ask_rerank_top_m, rerank_backend_label, retrieve_context
 
-    # rerank 的候選數：ASK_RERANK_TOP_M（環境變數上限，0＝關）AND 功能旗標 ask.rerank；首輪與 agentic 補查共用。
+    # rerank 的候選數：ASK_RERANK_TOP_M（環境變數上限，0＝關）AND 功能旗標 ask.rerank，遠端 rerank 不可用時
+    # 再壓到本機退路的上限；首輪與 agentic 補查共用。
     rerank_top_m = await ask_rerank_top_m(ASK_RERANK_TOP_M, user_id)
 
     # 字面路 cap 截斷的遙測收集點（見 qa_timing log）。`LIMIT :cap` 沒有 ORDER BY，
@@ -2991,7 +2992,7 @@ async def answer_question(
     logger.info(
         "qa_timing id=%s %s total_ms=%s thinking_ms=%s lex_hits=%s lex_cap=%s"
         " lex_truncated=%s dense_ms=%s lex_ms=%s rerank_queue_ms=%s"
-        " rerank_compute_ms=%s rerank_applied=%s rerank_timed_out=%s",
+        " rerank_compute_ms=%s rerank_applied=%s rerank_timed_out=%s rerank_backend=%s",
         qa_id,
         timer.stage_str(),
         timer.total_ms(),
@@ -3005,6 +3006,7 @@ async def answer_question(
         retrieval_stats.get("rerank_compute_ms"),
         retrieval_stats.get("rerank_applied"),
         retrieval_stats.get("rerank_timed_out"),
+        rerank_backend_label(retrieval_stats),
     )
     group_key = new_root or qa_id
     version_count = await _count_versions(group_key, user_id=user_id) if regenerate_of and group_key else 1

@@ -479,6 +479,10 @@ class Settings:
     # 遠端 rerank（TEI 的 /rerank）。URL 空＝本機 CPU cross-encoder；key 為 Bearer，repr 不印
     rerank_remote_url: str
     rerank_remote_api_key: str = field(repr=False)
+    # 遠端連續失敗幾次標記不可用、不可用期間隔幾秒試探一次、退回本機 CPU 時的候選數上限
+    rerank_remote_failure_threshold: int
+    rerank_remote_retry_seconds: float
+    rerank_fallback_candidates: int
     # trusted_market_data.py（M4a）
     trusted_data_enabled: bool
     # agentic_qa / query_planner（M5）—— M5 里程碑只在本區段內加鍵
@@ -699,6 +703,10 @@ def _load() -> Settings:
         rerank_model=os.getenv("RERANK_MODEL", "BAAI/bge-reranker-v2-m3"),
         rerank_remote_url=os.getenv("RERANK_REMOTE_URL", "").strip().rstrip("/"),
         rerank_remote_api_key=os.getenv("RERANK_REMOTE_API_KEY", "").strip(),
+        rerank_remote_failure_threshold=max(1, int(os.getenv("RERANK_REMOTE_FAILURE_THRESHOLD", "2"))),
+        rerank_remote_retry_seconds=max(0.0, float(os.getenv("RERANK_REMOTE_RETRY_SECONDS", "60"))),
+        # 下限 1：設成 0 會讓不可用期間完全沒有 rerank 請求，也就沒有請求去試探遠端、永遠不會恢復
+        rerank_fallback_candidates=max(1, int(os.getenv("RERANK_FALLBACK_CANDIDATES", "16"))),
         trusted_data_enabled=_flag("TRUSTED_DATA_ENABLED", "1"),
         # agentic_qa / query_planner（M5）—— M5 里程碑只在本區段內加鍵
         qa_planner_model=resolve_model(TASK_QA_PLANNER),
