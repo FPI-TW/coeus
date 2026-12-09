@@ -3086,5 +3086,111 @@ class SpoolStaticTests(unittest.TestCase):
         self.assertEqual(traps, ["trap 'wait 2>/dev/null || true' EXIT"])
 
 
+class FailureHintTests(unittest.TestCase):
+    """`INCIDENT_FAILURE_HINT`：接在本元件 FIRING／REMINDER 通知後面的一句提示（現況與處置）。
+
+    預設空＝沒有這個功能：通知文字、stdout、狀態檔都與原本逐字相同。有設時只多在那兩種通知的文字後面，
+    不進狀態檔、不接在 ESCALATED、RESOLVED 與監控失明的通知後面。
+    """
+
+    HINT = "已退回本機 CPU；處置：跑 scripts/recreate_rerank_pod.py"
+    FIRING_TEXT = "[report-mark][CRITICAL] FIRING web: 探針回報失敗（exit=1 result=exit-code）"
+    REMINDER_RE = (r"\[report-mark\]\[CRITICAL\] REMINDER web: 仍未恢復，已持續 \d+s、共 2 次失敗觀測"
+                   r"（探針回報失敗（exit=1 result=exit-code））")
+
+    def _cycle(self, **env):
+        """FIRING → REMINDER → RESOLVED 各一輪；回 (payloads, 去掉時間的 stdout, 各輪之後的狀態檔)。"""
+        rx = _Receiver()
+        self.addCleanup(rx.close)
+        h = _Harness(webhook=rx.url, fake_curl=False)
+        self.addCleanup(h.close)
+        outs, states = [], []
+        h.set_timer(exit_status=1, result="exit-code")
+        outs.append(h.run(**env))
+        states.append(h.state)
+        h.set_probe(1)
+        outs.append(h.run(INCIDENT_REMINDER_SECONDS="0", **env))
+        states.append(h.state)
+        h.set_probe(0, result="success")
+        outs.append(h.run(**env))
+        states.append(h.state)
+        stdout = [re.sub(r"\d+s", "Ns", re.sub(r"\bts=\S+", "ts=T", p.stdout)) for p in outs]
+        # 時間戳（epoch、單調時鐘）每次執行都不同，其餘欄位逐字比對
+        states = [{k: v for k, v in st.items() if not re.fullmatch(r"\d{9,}", v)} for st in states]
+        return rx.payloads(), stdout, states
+
+    def test_unset_and_empty_are_byte_identical_to_the_fixed_text(self):
+        base = self._cycle()
+        empty = self._cycle(INCIDENT_FAILURE_HINT="")
+        for payloads, _, _ in (base, empty):
+            self.assertEqual([d["action"] for d in payloads], ["FIRING", "REMINDER", "RESOLVED"])
+            self.assertEqual(payloads[0]["text"], self.FIRING_TEXT)
+            self.assertRegex(payloads[1]["text"], "^" + self.REMINDER_RE + "$")
+        strip = lambda ps: [{**d, "text": re.sub(r"\d+s", "Ns", d["text"])} for d in ps]  # noqa: E731
+        self.assertEqual(strip(base[0]), strip(empty[0]))
+        self.assertEqual(base[1:], empty[1:])
+
+    def test_hint_follows_firing_and_reminder_only(self):
+        payloads, _, _ = self._cycle(INCIDENT_FAILURE_HINT=self.HINT)
+        self.assertEqual([d["action"] for d in payloads], ["FIRING", "REMINDER", "RESOLVED"])
+        self.assertEqual(payloads[0]["text"], self.FIRING_TEXT + "。" + self.HINT)
+        self.assertRegex(payloads[1]["text"], "^" + self.REMINDER_RE + "。" + re.escape(self.HINT) + "$")
+        self.assertNotIn(self.HINT, payloads[2]["text"])
+        self.assertTrue(payloads[2]["text"].startswith("[report-mark][RESOLVED] RESOLVED web: 已恢復"))
+
+    def test_hint_changes_nothing_but_the_notification_text(self):
+        """狀態檔、結構化 stdout（emit 行）與 payload 的其他欄位都不受影響；多的只有通知文字與它的 log 行。"""
+        base_payloads, base_out, base_states = self._cycle()
+        payloads, out, states = self._cycle(INCIDENT_FAILURE_HINT=self.HINT)
+        self.assertEqual(states, base_states)
+        for st in states:
+            self.assertNotIn(self.HINT, "".join(st.values()))
+        emits = lambda outs: [[ln for ln in o.splitlines() if "handler=incident" in ln] for o in outs]  # noqa: E731
+        self.assertEqual(emits(out), emits(base_out))
+        drop = lambda ps: [{k: v for k, v in d.items() if k != "text"} for d in ps]  # noqa: E731
+        self.assertEqual(drop(payloads), drop(base_payloads))
+        self.assertEqual(out[2], base_out[2])  # RESOLVED 那一輪整段 stdout 相同
+
+    def test_hint_not_appended_to_escalated(self):
+        rx = _Receiver()
+        self.addCleanup(rx.close)
+        h = _Harness(webhook=rx.url, fake_curl=False)
+        self.addCleanup(h.close)
+        h.set_timer(exit_status=6, result="exit-code")
+        h.run(INCIDENT_FAILURE_HINT=self.HINT)
+        h.set_timer(exit_status=8, result="exit-code", mono=h._now_mono())
+        h.run(INCIDENT_FAILURE_HINT=self.HINT)
+        got = rx.payloads()
+        self.assertEqual([d["action"] for d in got], ["FIRING", "ESCALATED"])
+        self.assertTrue(got[0]["text"].endswith("。" + self.HINT))
+        self.assertNotIn(self.HINT, got[1]["text"])
+
+    def test_hint_not_appended_to_monitor_blind(self):
+        """監控失明說的是「我看不見了」，不是這個元件壞了：提示講的現況在那裡不成立。"""
+        rx = _Receiver()
+        self.addCleanup(rx.close)
+        h = _Harness(webhook=rx.url, fake_curl=False, timer_enabled="disabled", timer_active="inactive")
+        self.addCleanup(h.close)
+        p = h.run(INCIDENT_FAILURE_HINT=self.HINT)
+        got = [d for d in rx.payloads() if d["component"] == "monitor"]
+        self.assertTrue(got, p.stdout + p.stderr)
+        for d in got:
+            self.assertNotIn(self.HINT, d["text"])
+
+    def test_hint_is_json_escaped(self):
+        """提示裡的引號、反斜線照字面送達，換行等控制字元被拿掉：送出的仍是一份合法 JSON。"""
+        rx = _Receiver()
+        self.addCleanup(rx.close)
+        h = _Harness(webhook=rx.url, fake_curl=False)
+        self.addCleanup(h.close)
+        h.set_timer(exit_status=1, result="exit-code")
+        hint = 'say "hi" \\ path C:\\tmp\nnext\tline'
+        p = h.run(INCIDENT_FAILURE_HINT=hint)
+        self.assertEqual(len(rx.requests), 1, p.stdout + p.stderr)
+        d = json.loads(rx.requests[0]["body"])  # 不合法的 JSON 在這裡就會拋
+        self.assertEqual(d["text"], self.FIRING_TEXT + '。say "hi" \\ path C:\\tmpnextline')
+        self.assertEqual(last_emit(p.stdout)["notified"], "yes")
+
+
 if __name__ == "__main__":
     unittest.main()
