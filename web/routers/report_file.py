@@ -62,7 +62,8 @@ async def _fetch_report(session, report_id: str):
         await session.execute(
             text(
                 "SELECT file_name, market, source, report_date, report_type, "
-                "file_path, full_text, summary, title, source_object_key, file_hash "
+                # full_text 沒有任何呼叫端用到，以 NULL 佔位保住欄位位置（不必 detoast 整篇全文）。
+                "file_path, NULL::text AS full_text, summary, title, source_object_key, file_hash "
                 f"FROM research.research_report r WHERE id = :id AND {visible_report_sql('r')} "
                 f"AND {doc_type_enabled_sql('r', 'reading', 'search')}"
             ),

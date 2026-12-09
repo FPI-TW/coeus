@@ -10,6 +10,7 @@ tier 是硬保證：字面全中永遠排在純語意命中之前，不靠 bonus
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -109,6 +110,33 @@ def classify_match(phrase: str, terms: list[str], content: str) -> tuple[int, fl
     if coverage == 1.0 and len(terms) >= 2:
         return TIER_ALL_TERMS, W_ALL
     return TIER_SEMANTIC, W_PARTIAL * coverage
+
+
+def _score_rows(rows: list, phrase, terms) -> tuple[list[tuple[int, float, tuple]], int]:
+    """去重＋融合計分（純 CPU、不碰 session）；回 (未排序的 scored, 跳過的 NULL 向量列數)。"""
+    seen: set[str] = set()
+    scored: list[tuple[int, float, tuple]] = []
+    skipped_null_distance = 0
+    for row in rows:
+        chunk_id = row.chunk_id
+        if chunk_id in seen:
+            continue
+        seen.add(chunk_id)
+        if row.distance is None:
+            # 縱深防禦第二層。`embedding` 允許 NULL，而 `NULL <=> vector` 回 NULL ⇒
+            # 下面那行 `float(None)` 會 TypeError ⇒ **整個查詢 500**。第一層是兩條
+            # SQL 的 `embedding IS NOT NULL`（store.py），這裡接住任何繞過它的路徑
+            # （新查詢、手改 SQL、未來的 UNION 分支）。
+            # 刻意「跳過並記數」而非拋例外：少一列候選是可接受的降級，整頁 500 不是。
+            # 但**必須留下訊號**——靜默跳過會讓「ingest 中途被砍」變成永遠查不出的
+            # 召回缺口。計數走 stats（進 qa_log）與 logger 各一份。
+            skipped_null_distance += 1
+            continue
+        dense_sim = 1.0 - float(row.distance)
+        tier, bonus = classify_match(phrase, terms, row.content)
+        fused = min(0.999, round(dense_sim + bonus, 4))
+        scored.append((tier, fused, row))
+    return scored, skipped_null_distance
 
 
 async def hybrid_search(
@@ -221,28 +249,11 @@ async def hybrid_search(
         # 計數」這類意外落在保守側（寧可誤報截斷，不可漏報）。
         stats["lex_truncated"] = bool(terms) and lex_hits >= cap
 
-    seen: set[str] = set()
-    scored: list[tuple[int, float, tuple]] = []
-    skipped_null_distance = 0
-    for row in list(lex_rows) + list(dense_rows):
-        chunk_id = row.chunk_id
-        if chunk_id in seen:
-            continue
-        seen.add(chunk_id)
-        if row.distance is None:
-            # 縱深防禦第二層。`embedding` 允許 NULL，而 `NULL <=> vector` 回 NULL ⇒
-            # 下面那行 `float(None)` 會 TypeError ⇒ **整個查詢 500**。第一層是兩條
-            # SQL 的 `embedding IS NOT NULL`（store.py），這裡接住任何繞過它的路徑
-            # （新查詢、手改 SQL、未來的 UNION 分支）。
-            # 刻意「跳過並記數」而非拋例外：少一列候選是可接受的降級，整頁 500 不是。
-            # 但**必須留下訊號**——靜默跳過會讓「ingest 中途被砍」變成永遠查不出的
-            # 召回缺口。計數走 stats（進 qa_log）與 logger 各一份。
-            skipped_null_distance += 1
-            continue
-        dense_sim = 1.0 - float(row.distance)
-        tier, bonus = classify_match(phrase, terms, row.content)
-        fused = min(0.999, round(dense_sim + bonus, 4))
-        scored.append((tier, fused, row))
+    # 逐列正規化＋比對是純 CPU（檢索分頁一次上千列、數十毫秒），web 是單一 worker：
+    # 丟到執行緒，不卡其他請求的 SSE 串流。輸入輸出與原本逐字相同。
+    scored, skipped_null_distance = await asyncio.to_thread(
+        _score_rows, list(lex_rows) + list(dense_rows), phrase, terms
+    )
 
     if skipped_null_distance:
         logger.warning(

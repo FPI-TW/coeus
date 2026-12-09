@@ -10,6 +10,7 @@
 READING_TEXT_MAX_CHARS 是本組設定常數，定義在本模組——test_reading_api 覆寫它時
 須指向 web.routers.reading（非 web.deps，也非 web.server）。
 """
+import asyncio
 import hashlib
 import logging
 import re
@@ -199,7 +200,8 @@ async def reading_doc(file_hash: str):
         instrument_names = await deps.fetch_instrument_names(
             session, [(s.market, s.instrument_code) for s in signal_rows]
         )
-    canonical, text_sha256 = _canonical_text(doc.full_text)
+    # 長文的正規化＋sha256 要十幾毫秒，web 是單一 worker：丟到執行緒，不卡其他請求的串流。
+    canonical, text_sha256 = await asyncio.to_thread(_canonical_text, doc.full_text)
     signals = _reading_signals(signal_rows, instrument_names)
     storage = get_object_storage()
     # r2 模式只認 object key：本機 file_path 即使存在也不會被服務，回 True 只會讓
@@ -263,7 +265,7 @@ async def reading_text(file_hash: str, chunk: int | None = Query(None, ge=0)):
         )
     if doc is None:
         raise HTTPException(status_code=404, detail="report not found")
-    canonical, text_sha256 = _canonical_text(doc.full_text)
+    canonical, text_sha256 = await asyncio.to_thread(_canonical_text, doc.full_text)
     if not canonical or text_sha256 is None:
         # text_state="missing" 的那一篇：骨架回 200，這裡沒有文字可給
         raise HTTPException(status_code=404, detail="report text not available")
@@ -288,10 +290,10 @@ async def reading_similar(file_hash: str, limit: int = Query(6, ge=1, le=20)):
     _validate_file_hash(file_hash)
     t0 = time.monotonic()
     async with deps.SessionFactory() as session:
-        doc = await deps.fetch_doc(session, file_hash)
-        if doc is None:
+        report_id = await deps.fetch_report_id(session, file_hash)
+        if report_id is None:
             raise HTTPException(status_code=404, detail="report not found")
-        rows = await deps.fetch_similar(session, doc.report_id, limit=limit)
+        rows = await deps.fetch_similar(session, report_id, limit=limit)
     logger.info(
         "reading similar file_hash=%s items=%d elapsed_ms=%.1f",
         file_hash, len(rows), (time.monotonic() - t0) * 1000,
