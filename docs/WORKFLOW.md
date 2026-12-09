@@ -90,7 +90,7 @@ research.extraction_log（每個 hash 一列，含未入庫者）
 
 - 輸入 `full_text`，輸出 `research.report_signal`（一列＝研報 × 標的）。LLM 依固定 schema 擷取 `rating_raw`、目標價與 evidence、EPS 估計、四維論點（`outlook`、`catalyst`、`risk`、`valuation`）；Python 正規化評等（`buy`／`overweight`／`neutral`／`underweight`／`sell`／`unknown`）、幣別、判 `extraction_status`（`valid`／`partial`／`rejected`）。`thesis_dimensions[*].evidence` 逐字不轉繁。
 - 只跑高覆蓋子集：`--min-brokers`（3）、`--min-reports`（5）、`--top-n`（50）；`--workers`（2）、`--limit`、`--excerpt`（16000）、`--reextract`、`--retry-blocked`、`--dry-run`。`EXTRACTION_VERSION = "sig-2026-11-04.v2"`；`REUSABLE_EXTRACTION_VERSIONS` 裡的舊版不算待擷取，bump 不會重打全語料，要重跑加 `--reextract`。
-- 目標價閘門（`app/services/signal_extract.py`）：數字等於內文括號標記的現價（`(2308 TT，NT$1,355，增加持股)`）、讀到凱基策略表的現價欄、或與同券商同標的 ±45 天目標價中位數差 3 倍以上，就清空目標價並標 `partial`（原始值留在 `raw_payload`）；只清不補。既有列用 `scripts/repair_signal_values.py` 套同一套規則與評等表（零 LLM）。
+- 目標價閘門（`app/services/signal_extract.py`）：數字等於內文括號標記的現價（`(2308 TT，NT$1,355，增加持股)`）、讀到凱基策略表的現價欄、或與同券商同標的 ±45 天目標價中位數差 3 倍以上，就清空目標價並標 `partial`（原始值留在 `raw_payload`）；只清不補。
 - 空是常態：雷達 API 對未擷取的研報回 `pending_extraction`。
 
 ### ⑥ 摘要：`scripts/generate_summaries.py`（LLM）
@@ -123,10 +123,9 @@ research.extraction_log（每個 hash 一列，含未入庫者）
 | `scripts/backfill_extraction.py` | 抽取回填（零 LLM，`report-mark-backfill.timer` 01:00）：`extraction_version` 不是目前版本的研報重抽、重切、重嵌、重錨定摘錄；總結列印摘錄錨定率（`docs/EXTRACTION.md` §9） |
 | `scripts/build_boilerplate.py`（`make boilerplate`） | 跨文件樣板段落字典 → `data/boilerplate/<source>.json`，入庫切塊前剔除（`docs/EXTRACTION.md` §12）；字典不在就不剔除 |
 | `scripts/lost_anchors_to_delta.py` | 回填後摘錄錨點失效的研報 → hashes 檔，餵 `scripts/extract_takeaways.py --hashes-file … --reextract` |
-| `scripts/backfill_traditional.py`、`scripts/backfill_report_dates.py`、`scripts/backfill_report_sources.py`、`scripts/backfill_full_text.py` | 一次性回填，預設試跑 |
+| `scripts/backfill_report_sources.py` | 依 profile 的來源對照回填或校正 `source`（`--dry-run` 只統計） |
 | `scripts/align_findb_markets.py`（`make align`） | 舊中文市場標籤重映射為標準市場代碼<!-- export-omit:begin -->（廷豐 profile 與 findb 對齊）<!-- export-omit:end -->，冪等 |
 | `scripts/profile_corpus.py`、`scripts/compare_extractors.py`、`scripts/review_extraction_golden.py` | 抽取層唯讀分析與 golden set 覆核 |
-| `scripts/select_sample.py`、`scripts/extract_batch.py`、`scripts/make_worklist.py`、`scripts/run_ingest.py` | 抽樣原型路徑（`make prep`、`make ingest`） |
 | `scripts/search.py`（`make search`） | CLI 檢索驗證 |
 | `scripts/analyze_qa_log.py`、`scripts/measure_baseline.py`、`scripts/eval_faithfulness.py` | 唯讀分析 |
 

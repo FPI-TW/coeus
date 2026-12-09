@@ -207,14 +207,14 @@ class RelaxStatementTimeoutTests(unittest.TestCase):
 class AnalyzeCallSitesTests(unittest.TestCase):
     """ANALYZE research.report_chunk 的每個呼叫點都必須先放寬逾時。
 
-    為什麼用靜態掃描而不是行為測試：這三支都是長跑批次腳本，跑一次要數小時且會
+    為什麼用靜態掃描而不是行為測試：這兩支都是長跑批次腳本，跑一次要數小時且會
     真的寫 DB。而漏掉任何一處的症狀是「統計靜默過期」——沒有例外、沒有日誌，
     只有檢索計畫慢慢變差。這種缺陷只有靜態守門攔得到。
     """
 
     # normalize_chunks.py 刻意不列入：它是已知陷阱腳本（會抹掉段落結構），
     # 把它加進這份清單等於暗示它可以跑。
-    SCRIPTS = ("ingest_all.py", "run_ingest.py", "sync_new_reports.py")
+    SCRIPTS = ("ingest_all.py", "sync_new_reports.py")
 
     def test_every_analyze_is_preceded_by_relax(self):
         for name in self.SCRIPTS:

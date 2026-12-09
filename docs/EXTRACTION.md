@@ -83,7 +83,6 @@ extract_text(path: Path, extractor: str | None = None) -> ExtractResult
 - 寫入原子：先寫 `.tmp` 再 `os.replace`。
 - `iter_records` 依檔名排序；壞檔 yield `{"_unreadable": True, ...}` 不中斷。
 - `strip_tables(text, blocks, expected_len)` 只刪 `table` 區間；長度或索引對不上時原樣回傳。`scripts/extract_takeaways.py` 用它把表格從摘錄 excerpt 拿掉，但 `text_sha256` 仍對 canonical 全文算。
-- 舊格式 `all.jsonl` 的轉檔工具是 `scripts/migrate_extraction_cache.py`（`record_from_legacy` 補 `extraction_version = "pypdf-legacy"`）；現有的庫都已轉完。
 
 ## 7. `extraction_log` 與監控
 
@@ -163,4 +162,4 @@ extract_text(path: Path, extractor: str | None = None) -> ExtractResult
 
 **表格依列切**（`app/services/chunk.py`）：段落若整段都是 `|` 開頭的行就當 markdown 表格——依列裝到 `CHUNK_SIZE`，每塊重複表頭（首列＋分隔列），單列不切；表格塊不接前一塊的尾巴、也不把尾巴給下一塊。散文之間的 overlap 合併維持原樣（`reading/anchor.py` 的 head-drop 補償依賴它）。判定用內容不用 `blocks` 索引：入庫切的是 `clean_extracted` 之後的正典文字，索引是對原始序列化字串算的，位移對不上。v3 全庫 20,155 個以 `|` 開頭的 chunk 有 18,462 個沒有表頭。
 
-**跨文件樣板字典**（`app/services/boilerplate.py`、`scripts/build_boilerplate.py`）：掃 `data/extracted/` 的 per-hash 快取，段落經 `norm_for_match` 取 hash，同一 `source` 下出現在 ≥ max(8, 0.5%·文件數) 篇、且橫跨 ≥ 3 個不同 `stock_code`（或出現在夠多沒有 `stock_code` 的總經／策略報告）的段落就是樣板，寫成 `data/boilerplate/<source>.json`（gitignored，一 source 一檔，原子寫入）。跨標的那條擋住單一公司的公司簡介。入庫端（`ingest_all.py`、`sync_new_reports.py`、`backfill_extraction.py`、`run_ingest.py`）切塊前 `strip_boilerplate(canonical, source)`；`full_text` 不動。**全部 fail-open**：字典不存在或壞掉不剔除；剔除後剩不到兩成就退回原文（否則全是樣板的檔會被當掃描檔跳過）。字典不進 sync 鏈，`make boilerplate` 手動重建：新券商上線、既有券商換版型時跑一次即可。
+**跨文件樣板字典**（`app/services/boilerplate.py`、`scripts/build_boilerplate.py`）：掃 `data/extracted/` 的 per-hash 快取，段落經 `norm_for_match` 取 hash，同一 `source` 下出現在 ≥ max(8, 0.5%·文件數) 篇、且橫跨 ≥ 3 個不同 `stock_code`（或出現在夠多沒有 `stock_code` 的總經／策略報告）的段落就是樣板，寫成 `data/boilerplate/<source>.json`（gitignored，一 source 一檔，原子寫入）。跨標的那條擋住單一公司的公司簡介。入庫端（`ingest_all.py`、`sync_new_reports.py`、`backfill_extraction.py`）切塊前 `strip_boilerplate(canonical, source)`；`full_text` 不動。**全部 fail-open**：字典不存在或壞掉不剔除；剔除後剩不到兩成就退回原文（否則全是樣板的檔會被當掃描檔跳過）。字典不進 sync 鏈，`make boilerplate` 手動重建：新券商上線、既有券商換版型時跑一次即可。

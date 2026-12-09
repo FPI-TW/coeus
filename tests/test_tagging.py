@@ -3,7 +3,7 @@
 
 **為什麼這支測試存在**：`tagging.py` 先前只有 `MARKETS` 這個常數被別的測試 import
 （`test_radar_queries.py` 拿它當市場清單），映射邏輯本身**零 assert**。而它是
-ingest 的閘門——`ingest_all.py` / `sync_new_reports.py` / `run_ingest.py` 三處都是
+ingest 的閘門——`ingest_all.py` / `sync_new_reports.py` 兩處都是
 `if not tag.is_research or not tag.market: continue`，所以：
 
     映射漏一個值 → market 回 None → 整批研報靜默不入庫

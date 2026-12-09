@@ -147,7 +147,7 @@ class CheckpointTests(unittest.TestCase):
         self.assertFalse(es._is_done(["2330"], existing, reextract=True))
 
     def test_previous_version_reused_without_llm(self):
-        """v1 列由 scripts/repair_signal_values.py 修，bump 不能讓全語料重打 LLM。"""
+        """v1 列的值已修過，bump 不能讓全語料重打 LLM。"""
         existing = {"2330": ("valid", "sig-2026-07-15.v1")}
         self.assertTrue(es._is_done(["2330"], existing, reextract=False))
         self.assertFalse(es._is_done(["2330"], existing, reextract=True))
