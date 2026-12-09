@@ -49,6 +49,11 @@ COMPONENT="${INCIDENT_COMPONENT:-web}"
 MONITOR_COMPONENT="${INCIDENT_MONITOR_COMPONENT:-monitor}"
 STATE_DIR="${INCIDENT_STATE_DIR:-}"
 REMINDER_SECONDS="${INCIDENT_REMINDER_SECONDS:-1800}"   # 30 分鐘
+# **接在這個元件 FIRING 與 REMINDER 通知文字後面的一句提示**（預設空＝沒有，所有輸出逐字不變）。
+# 給「光看探針回報失敗看不出現況與處置」的實例用：收到通知的人當下就該知道服務現在怎麼了、要做什麼。
+# 只影響通知文字與它的 log 行；不進狀態檔、不進 spool，也不接在 ESCALATED、RESOLVED 與
+# 監控失明（MONITOR_COMPONENT）的通知後面。
+FAILURE_HINT="${INCIDENT_FAILURE_HINT:-}"
 # **哪些探針退出碼代表「這個元件判不出來」**（逗號或空白分隔；預設空＝沒有）。
 # 命中時走狀態機的 hold：**既不開也不關**，已有的事件照常提醒。
 # 為什麼需要：邊緣探針的 exit 3＝「對外失敗，但本機 origin 也壞了」，那是 web 元件的
@@ -555,6 +560,8 @@ trap 'wait 2>/dev/null || true' EXIT
 #   hold     不知道（bootstrap）→ **既不開也不關**，只讓既有事件照常提醒
 run_state_machine() {
     local comp="$1" verdict="$2" severity="$3" reason="$4" obs="$5" status="$6" detail="$7"
+    local hint=""
+    [ -n "$FAILURE_HINT" ] && [ "$comp" = "$COMPONENT" ] && hint="。$FAILURE_HINT"
     load_state "$comp"
 
     local new_observation=yes
@@ -598,7 +605,7 @@ run_state_machine() {
     # 讓它掉進提醒分支**——否則操作者收到的第一則是「仍未恢復」，而他從沒收到過
     # 「開始了」。
     if [ "$st_state" = CLOSED ] || [ "$st_opened_sent" = no ]; then
-        notify "$comp" FIRING "$severity" "$detail" "$reason"
+        notify "$comp" FIRING "$severity" "$detail$hint" "$reason"
         local ffirst="$st_first_seen" fcount=$(( st_count + 1 ))
         if [ "$st_state" = CLOSED ]; then
             # CLOSED 的狀態檔可能帶著上一個事件的 first_seen，不能沿用
@@ -648,7 +655,7 @@ run_state_machine() {
     [ "$since_notify" -lt 0 ] && since_notify="$REMINDER_SECONDS"
     if [ "$since_notify" -ge "$REMINDER_SECONDS" ]; then
         local dur=$(( now_epoch - st_first_seen ))
-        notify "$comp" REMINDER "$eff_severity" "仍未恢復，已持續 ${dur}s、共 ${count} 次失敗觀測（${detail}）" "$reason"
+        notify "$comp" REMINDER "$eff_severity" "仍未恢復，已持續 ${dur}s、共 ${count} 次失敗觀測（${detail}）$hint" "$reason"
         local rnotify="$st_last_notified"
         [ "$NOTIFY_OK" = yes ] && rnotify="$now_epoch"
         write_state "$comp" FIRING "$eff_severity" "$st_first_seen" "$rnotify" "$obs" "$count" "$st_opened_sent"

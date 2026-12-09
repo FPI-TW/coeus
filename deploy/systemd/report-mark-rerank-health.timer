@@ -1,0 +1,13 @@
+[Unit]
+Description=每 2 分鐘探測遠端 rerank 的 Pod（/health、模型、極小的 /rerank）
+
+[Timer]
+# 與其他探針同一個起步時間；探的是遠端的 Pod，不必等本機 web 預熱，但 incident 那組的空窗是照 5 分鐘校準的。
+OnBootSec=5min
+OnUnitActiveSec=2min
+# **刻意不設 Persistent=true**：錯過的探測沒有補跑價值——狀態是「此刻」的性質。
+# 2 分鐘與 AccuracySec=10s 與其他探針一致：incident_handler.sh 的過期與信任窗門檻是照這個週期校準的。
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

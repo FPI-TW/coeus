@@ -478,6 +478,8 @@ web 這一組的分級（其他實例的退出碼語意以各探針檔頭為準�
 | timer 被停用／不在 active／unit 不存在 | **CRITICAL** | 監控被關掉了——最不能只當 INFO 的一種 |
 | `systemctl` 查詢失敗 | **WARNING** | 「我不知道」，不是「壞了」 |
 
+通知文字是 handler 依退出碼產生的通用說法。實例可以用 `INCIDENT_FAILURE_HINT` 在本元件的 FIRING 與 REMINDER 文字後面接一句提示（現況與處置；預設空＝沒有，所有輸出與沒有這個變數時逐字相同）。它只影響通知文字與那一行 log：不進狀態檔與 spool，也不接在 ESCALATED、RESOLVED 與監控失明的通知後面。目前只有 `report-mark-rerank-incident` 設了它（見「遠端 rerank 探針」）。
+
 升級（WARNING → CRITICAL）**立即通知，不等 30 分鐘的提醒週期**。刻意不做時間門檻的升級（例如「持續 10 分鐘才升 CRITICAL」）：探針本身已有 3 次重試跨 30 秒，再堆延遲會讓真中斷十幾分鐘才通知。
 
 ### 狀態檔
@@ -2037,6 +2039,93 @@ sudo systemctl disable --now report-mark-beacon.timer
 
 只停辦公室主機那一支而 EC2 的探針還開著，45 分鐘後就是一則 `stale` 告警——那是設計，不是誤報。信標物件（`beacons/`）不必清，
 也不要對 `beacons/` 設 R2 生命週期規則（inbox 的規則只套 `inbox/`）。
+
+## 遠端 rerank 探針（report-mark-rerank-health、report-mark-rerank-incident）
+
+線上問答的 cross-encoder rerank 設了 `RERANK_REMOTE_URL` 時走遠端 GPU（一台跑 TEI 的 Pod，`app/services/rerank.py`）。
+那台 Pod 不能用時問答自動退回本機 CPU、候選數降回 16——照樣回得出答案、`/healthz` 照樣綠，但品質與延遲已經退回去了，
+而 Pod 不會自己回來。這組探針讓這件事送到 Slack。
+
+### 檢查什麼
+
+`scripts/check_rerank_health.sh` 每 2 分鐘跑一次，只用 curl／coreutils。設定讀 repo 根的 `.env`（web 用的同一份，逐行解析、
+不 source）：`RERANK_REMOTE_URL`、`RERANK_REMOTE_API_KEY`、`RERANK_MODEL`（預設 `BAAI/bge-reranker-v2-m3`）。金鑰以 curl
+設定檔的形式經 stdin 送出，不進 argv、不進任何輸出。三步照順序，任一失敗就停：
+
+| 步驟 | 通過條件 | 失敗時的退出碼與 `reason` |
+|---|---|---|
+| `GET /health` | 200（失敗重試一次，間隔 5 秒） | `1`：`unreachable_curl_rc_<n>`（連不上）、`health_http_<碼>` |
+| `GET /info`（帶 Bearer） | 200 且 `model_id` 等於 `RERANK_MODEL` | `2`：`model_mismatch`、`info_http_<碼>`、`info_unreadable` |
+| `POST /rerank`（一個 query、一段文字） | 200 且回傳帶分數 | `2`：`rerank_http_<碼>`、`rerank_unreadable` |
+
+任何一步回 401／403 都是 `2`、`reason=auth_rejected`（金鑰與 Pod 的 `API_KEY` 不一致）。其餘退出碼：
+
+| 退出碼 | 意思 | P5 的處理 |
+|---|---|---|
+| `0` | 健康 | — |
+| `3` | 不適用：`RERANK_REMOTE_URL` 是空的，這台沒有用遠端 rerank | 當健康，不開事件（unit 以 `SuccessExitStatus=3` 接受） |
+| `4` | 探針自己不能執行（缺 curl、讀不到 `.env`、金鑰含控制字元） | WARNING |
+
+每步逾時 10 秒，最壞 45 秒結束（unit 的 `TimeoutStartSec=60`）。stdout 是一行結構化輸出
+（`component=rerank … step=… http_code=… reason=…`），stderr 是一行人看的原因；兩者都在探針 unit 的 journal。
+
+### 告警何時發、何時恢復
+
+`report-mark-rerank-incident` 跑的是同一支 `scripts/incident_handler.sh`（component＝`rerank`，狀態目錄 `data/.incidents-rerank/`）：
+
+- **FIRING**：探針第一次回 `1` 或 `2` 就送（CRITICAL）。單次的連線抖動由探針對 `/health` 的那一次重試吸收。
+- **REMINDER**：之後每 1 小時一則（`INCIDENT_REMINDER_SECONDS=3600`），直到恢復。
+- **RESOLVED**：探針下一次回 `0` 就送並結案；把 `RERANK_REMOTE_URL` 清空（探針回 `3`）也會結案。
+- 探針的 timer 被停掉或太久沒有新結果，是另一個元件 `rerank_monitor` 的「監控失明」事件。
+
+FIRING 與 REMINDER 的文字後面帶 unit 以 `INCIDENT_FAILURE_HINT` 設的提示，例如：
+
+```
+[report-mark][CRITICAL] FIRING rerank: 探針回報失敗（exit=1 result=exit-code）。遠端 rerank 的 Pod 不能用，問答已自動退回本機 CPU、候選數 16；處置：在辦公室主機跑 scripts/recreate_rerank_pod.py 重建 Pod
+```
+
+`exit=1` 是 Pod 連不上或 `/health` 不是 200，`exit=2` 是 Pod 有回應但不能用；是哪一步、哪個 `reason`：
+
+```bash
+journalctl -u report-mark-rerank-health -n 4 --no-pager
+```
+
+### 處置
+
+1. 在辦公室主機的部署目錄跑 `scripts/recreate_rerank_pod.py` 重建 Pod（RunPod 的帳號金鑰只在那一台）。
+2. Pod 的網址或金鑰有變時，照腳本的輸出更新出事那台 repo 根 `.env` 的 `RERANK_REMOTE_URL`／`RERANK_REMOTE_API_KEY` 並重啟 web。
+3. 驗收：`sudo systemctl start report-mark-rerank-health.service` 後 `journalctl -u report-mark-rerank-health -n 1` 是
+   `status=ok reason=healthy`；下一輪事件處理送出 RESOLVED。
+
+`reason=model_mismatch` 表示 Pod 跑的不是 `RERANK_MODEL`，`auth_rejected` 表示金鑰不一致——兩者重建 Pod 不一定解決，先對
+`.env` 與 Pod 的啟動參數。Pod 修好之前不必做任何事讓問答繼續：退回本機 CPU 是自動的。
+
+### 安裝（人工，需 sudo）
+
+前提：這台的 P5 已運作、`/etc/report-mark/alert.env` 有 webhook（見「通知投遞與 secret 落點」）。`.env` 沒設
+`RERANK_REMOTE_URL` 的主機裝了也不會告警（探針回 `3`）。
+
+```bash
+# 辦公室主機（部署目錄 repo 根）
+sudo install -m 0644 deploy/systemd/report-mark-rerank-health.{service,timer} \
+    deploy/systemd/report-mark-rerank-incident.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload
+
+# EC2（部署 checkout repo 根；代換使用者與路徑）
+sudo deploy/install_units.sh --user ubuntu --root /home/ubuntu/report-mark \
+    report-mark-rerank-health.service report-mark-rerank-health.timer \
+    report-mark-rerank-incident.service report-mark-rerank-incident.timer
+
+# 兩台相同：兩組一起開，再手動跑一輪確認
+sudo systemctl enable --now report-mark-rerank-health.timer report-mark-rerank-incident.timer
+sudo systemctl start report-mark-rerank-health.service; journalctl -u report-mark-rerank-health -n 2 --no-pager
+```
+
+停用時先停事件再停探針（只留 P5 在跑會回報監控失明）：
+
+```bash
+sudo systemctl disable --now report-mark-rerank-incident.timer report-mark-rerank-health.timer
+```
 
 ## 功能開關與啟用矩陣
 

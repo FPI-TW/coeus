@@ -1,0 +1,28 @@
+[Unit]
+Description=遠端 rerank 探針（TEI Pod：/health、/info 的模型、極小的 /rerank；Pod 不見時問答退回本機 CPU、候選數 16）
+# 設定讀 repo 根的 .env（RERANK_REMOTE_URL／RERANK_REMOTE_API_KEY／RERANK_MODEL，web 用的同一份）；
+# 本探針只把觀測轉成退出碼，交給 report-mark-rerank-incident.service（同一支 scripts/incident_handler.sh）。
+After=network-online.target
+Wants=network-online.target
+# **刻意不宣告 OnFailure**，理由與 report-mark-health.service 相同：探針每 2 分鐘一次，同一次事件會觸發
+# 約 30 次／小時；去重、提醒節奏、恢復判定屬於 P5（report-mark-rerank-incident.service）。
+
+[Service]
+Type=oneshot
+User=kashionz
+Group=kashionz
+# HOME 硬編碼，不可用 %h：系統層 unit 的 %h 一律解析為 /root，不受 User= 影響。tests/test_deploy_units.py 靜態守這條。
+Environment=HOME=/home/kashionz
+# 只需要 curl／coreutils。**刻意不含 nvm 與 uv 的路徑**：探針不得相依 Python／.venv。
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+EnvironmentFile=-/etc/default/report-mark-sync
+ExecStart=/usr/bin/bash -c 'exec /usr/bin/bash "${REPORT_MARK_ROOT:?set REPORT_MARK_ROOT in /etc/default/report-mark-sync}/scripts/check_rerank_health.sh"'
+# 3＝不適用（.env 的 RERANK_REMOTE_URL 是空的＝這台沒有用遠端 rerank）：不是故障，unit 不該停在 failed。
+# P5 把 3 當健康，不開事件。
+SuccessExitStatus=3
+# 最壞情況＝/health 2 次 × 10 秒 ＋ 1 次 × 5 秒等待 ＋ /info 10 秒 ＋ /rerank 10 秒 ＝ 45 秒。
+# 取 60 秒，且嚴格小於 timer 的 120 秒間隔。
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

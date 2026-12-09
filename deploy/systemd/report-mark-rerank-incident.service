@@ -1,0 +1,42 @@
+[Unit]
+Description=遠端 rerank 事件偵測與通知（消費 rerank 探針結果，含去重與提醒節奏）
+# 跑的是與 web、LineBot、邊緣、安全、來源完全相同的 scripts/incident_handler.sh，只換一組 INCIDENT_* 環境變數
+# （**不改那支腳本**）。Slack 只會收到 FIRING／ESCALATED／REMINDER／RESOLVED 這類狀態型通知。
+# 這組事件（component=rerank）的意思：遠端 rerank 的 Pod 不能用，問答已自動退回本機 CPU、候選數 16；
+# 處置是在辦公室主機跑 scripts/recreate_rerank_pod.py 重建 Pod（通知文字由下面的 INCIDENT_FAILURE_HINT 帶出）。
+After=network-online.target
+Wants=network-online.target
+# **刻意不宣告 OnFailure**：本 unit 自己就是告警器，失敗再觸發告警會形成遞迴。
+
+[Service]
+Type=oneshot
+User=kashionz
+Group=kashionz
+Environment=HOME=/home/kashionz
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+EnvironmentFile=-/etc/default/report-mark-sync
+# webhook secret 的落點，與 report-mark-incident.service 共用同一個檔（0600 root:root）。
+EnvironmentFile=-/etc/report-mark/alert.env
+# ── 指向 rerank 那一組訊號 ───────────────────────────────────────────────
+Environment=INCIDENT_PROBE_UNIT=report-mark-rerank-health.service
+Environment=INCIDENT_TIMER_UNIT=report-mark-rerank-health.timer
+Environment=INCIDENT_COMPONENT=rerank
+Environment=INCIDENT_MONITOR_COMPONENT=rerank_monitor
+# **狀態目錄必須與其他組分開**：`handler.lock` 與 `probe_observation.state` 是固定檔名，
+# 共用目錄會讓實例互相覆寫觀測快取。
+Environment=INCIDENT_STATE_DIR=/home/kashionz/projects/report-mark/data/.incidents-rerank
+# 探針 OnBootSec=5min，開機後的合理空窗 300 + 60（探針最壞耗時）≈ 360，取 480（同邊緣、安全、來源那幾組）。
+Environment=INCIDENT_BOOTSTRAP_SECONDS=480
+# **不設 INCIDENT_HOLD_EXIT_CODES**：探針的 exit 3＝不適用（RERANK_REMOTE_URL 清空＝這台不再用遠端 rerank），
+# 沿用 handler 預設把 3 當健康。進行中的事件在停用遠端 rerank 之後應該結案，而不是永遠提醒下去。
+# **提醒間隔 1 小時（預設 30 分鐘）。** Pod 不會自己回來，要有人去重建，所以要持續提醒；但這段期間問答仍在
+# 本機 CPU 上正常回答（降級不是中斷），不必 30 分鐘一則。開場、升級與恢復照樣立刻送。
+Environment=INCIDENT_REMINDER_SECONDS=3600
+# **接在 FIRING 與 REMINDER 文字後面的提示。** handler 的通用文字只有「探針回報失敗（exit=N）」，
+# 收到的人看不出現況與處置；RESOLVED 不接。是哪一步失敗見探針 unit 的 journal。
+Environment="INCIDENT_FAILURE_HINT=遠端 rerank 的 Pod 不能用，問答已自動退回本機 CPU、候選數 16；處置：在辦公室主機跑 scripts/recreate_rerank_pod.py 重建 Pod"
+ExecStart=/usr/bin/bash -c 'exec /usr/bin/bash "${REPORT_MARK_ROOT:?set REPORT_MARK_ROOT in /etc/default/report-mark-sync}/scripts/incident_handler.sh"'
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target
