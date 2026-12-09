@@ -101,6 +101,7 @@ async def _warmup_models() -> None:
     與 rerank（直接 import）兩執行緒同時首次 import 會競態出
     ImportError: cannot import name 'is_torch_npu_available'，暖機每次開機全滅。
     rerank 冷載入實測 44-52s：不預載則首個帶 rerank 的請求把載入算進逾時預算而 fail-open。
+    遠端 rerank 模式（`RERANK_REMOTE_URL`）同樣載入本機模型，當遠端不可用時的退路。
     """
     # 開發捷徑：BGE-M3 ＋ reranker 冷載入合計約一分鐘，而 `make serve` 沒有
     # `--reload`，所以改一行 Python 就要再等一次。**預設是暖機**——生產不受影響，
