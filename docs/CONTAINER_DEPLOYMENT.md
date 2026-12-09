@@ -204,6 +204,7 @@ services:
 | LLM | 開（必填） | `LLM_PROVIDER`＋對應金鑰；端點可指到內部閘道或自架的相容端點（`openai_compatible`，旋鈕見 repo 根 `.env.example`） | 設定的端點 |
 | 物件儲存 | 關（`OBJECT_STORAGE_MODE=local`，原檔在 `data` volume） | `OBJECT_STORAGE_MODE=hybrid`／`r2`＋`R2_*` | S3 相容端點 |
 | 網搜 | 關（`ASK_ENABLE_WEB=0`；沒有後端，保持關） | — | — |
+| 遠端 GPU rerank | 關（`RERANK_REMOTE_URL` 空，rerank 在 web 容器內推論） | `RERANK_REMOTE_URL`（見「遠端 GPU rerank（TEI）」） | 該網址；送出問題與候選片段的文字 |
 | 告警 webhook | 關（`REPORT_MARK_ALERT_WEBHOOK` 空） | 設 webhook URL | 該 URL |
 | 通用 webhook 告警 | 關（`ALERT_WEBHOOK_URL` 空） | 設 webhook URL（見「監控對接」） | 該 URL |
 | 上傳的病毒碼更新 | 只在起了 clamav profile 時 | `docker compose --profile clamav up -d` | freshclam 連 ClamAV 的病毒碼伺服器 |
@@ -212,6 +213,77 @@ services:
 | plugin 連接器 | 關（profile 沒有啟用 `kind = "plugin"` 的連接器） | profile 的 `plugins/<名稱>.py` | 由 plugin 決定（部署方自己的程式） |
 
 上傳要掃毒（fail-closed：clamd 不可用或病毒碼超過 72 小時，上傳停在隔離區不放行）。不能讓 freshclam 外連的環境，把 `deploy/clamav/conf/freshclam.conf` 的 `DatabaseMirror` 指到內部鏡像，或在 compose 的 clamav 服務設 `CLAMAV_NO_FRESHCLAMD=true` 並自行定期把病毒碼放進 `clamav-db` volume。
+
+## 遠端 GPU rerank（TEI）
+
+選配，預設關。問答的 cross-encoder rerank 預設在 web 容器內以 CPU 推論；設了 `RERANK_REMOTE_URL` 之後改打另一台 GPU 主機上的 [text-embeddings-inference](https://github.com/huggingface/text-embeddings-inference)（TEI）`/rerank`，web 不再載入本機的 reranker。嵌入模型不受影響。
+
+### 伺服器
+
+用 TEI 官方映像，tag 依 GPU 架構選（版本 1.10）：
+
+| GPU | 映像 |
+|---|---|
+| Ada Lovelace（RTX 4000 系列，例如 RTX 4090） | `ghcr.io/huggingface/text-embeddings-inference:89-1.10` |
+| Ampere 8.6（A10、A40） | `ghcr.io/huggingface/text-embeddings-inference:86-1.10` |
+| Ampere 8.0（A100、A30） | `ghcr.io/huggingface/text-embeddings-inference:1.10` |
+| Hopper（H100） | `ghcr.io/huggingface/text-embeddings-inference:hopper-1.10` |
+| Turing（T4、RTX 2000 系列） | `ghcr.io/huggingface/text-embeddings-inference:turing-1.10`（TEI 標為實驗性） |
+
+其他架構見 TEI README 的映像表。
+
+```bash
+docker run --gpus all -p 8080:80 -v tei-data:/data \
+  -e API_KEY="$TEI_API_KEY" \
+  ghcr.io/huggingface/text-embeddings-inference:89-1.10 \
+  --model-id BAAI/bge-reranker-v2-m3 --dtype float32 --max-client-batch-size 64
+```
+
+- `--model-id` 要與 app 的 `RERANK_MODEL` 相同：web 啟動時讀 `/info`，不同就把 rerank 關到下次重啟（日誌有 `remote rerank serves … but RERANK_MODEL is …`）。
+- `--max-client-batch-size 64`：app 一個請求最多送 64 筆，TEI 的預設是 32，超過的請求整批被拒（422），那一題就不重排。
+- `--dtype float32`：與本機 CPU 路徑同精度。
+- `API_KEY`：設了之後 `/rerank`、`/info` 都要 `Authorization: Bearer <key>`，否則回 401。`/health` 與 `/metrics`（Prometheus）**不受保護**；不想公開 `/metrics` 就在代理擋掉，或以 `--prometheus-port` 移到另一個不對外的埠。
+- 模型快取在容器的 `/data`：掛 volume，否則每次重建容器都重新下載權重（約 2.3 GB）。第一次啟動要能連到 Hugging Face。
+- 映像的 HTTP 埠是 80。
+
+對外一律走 TLS：金鑰是 Bearer，明文 HTTP 會外洩。前面的反向代理單次請求的時限要大於 app 的 `ASK_RERANK_TIMEOUT`（預設 60 秒），否則代理先斷線。
+
+在 RunPod 上：Pod 的 Container Image 填上表的映像，Container Start Command 填上面 `--model-id` 起的參數，Expose HTTP Ports 填 `80`，環境變數加 `API_KEY`，Volume 掛在 `/data`。對外網址是 `https://<pod-id>-80.proxy.runpod.net`；這個 proxy 單次請求上限 100 秒。
+
+### app 端
+
+web 的環境檔加兩個變數，重啟 web：
+
+```bash
+RERANK_REMOTE_URL=https://<TEI 的網址>
+RERANK_REMOTE_API_KEY=<TEI 的 API_KEY>
+```
+
+`RERANK_REMOTE_URL` 不含 `/rerank`。留空（預設）就是本機 CPU。`ASK_RERANK_ENABLED`、`ASK_RERANK_CANDIDATES`、`ASK_RERANK_TIMEOUT` 兩種模式共用。
+
+遠端失敗（連不上、逾時、非 2xx、回傳格式不對）只影響當下那一題：該題以未重排的順序作答，web 日誌有 `rerank failed, fall back to fused order`，下一題照常打遠端。啟動時連不上只記 `remote rerank unreachable at warmup`，不關 rerank。
+
+截斷由 TEI 做到模型上限（8192 token），本機路徑是 512 token。query 加片段超過 512 token 時（主要是大表格），兩種模式的分數可能不同。
+
+### 驗證
+
+```bash
+TEI=https://<TEI 的網址>
+
+# 模型：model_id 要是 BAAI/bge-reranker-v2-m3、max_client_batch_size 要是 64
+curl -sS -H "Authorization: Bearer $TEI_API_KEY" "$TEI/info"
+
+# rerank：回 [{"index":…,"score":…}]，依分數由高到低
+curl -sS -H "Authorization: Bearer $TEI_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"query":"台積電 2 奈米量產時程","texts":["台積電預計 2 奈米製程於下半年量產","今天天氣晴朗"],"raw_scores":true}' \
+  "$TEI/rerank"
+
+# 不帶金鑰：要是 401
+curl -sS -o /dev/null -w '%{http_code}\n' -H 'Content-Type: application/json' \
+  -d '{"query":"q","texts":["t"]}' "$TEI/rerank"
+```
+
+app 端：web 啟動日誌沒有上面兩種 `remote rerank …` 訊息，問一題之後日誌沒有 `rerank failed`，TEI 的 `/metrics` 裡 `te_request_count` 有增加。
 
 ## 對外入口
 

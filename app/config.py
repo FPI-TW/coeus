@@ -476,6 +476,9 @@ class Settings:
     ask_rerank_candidates: int
     ask_rerank_timeout: float
     rerank_model: str
+    # 遠端 rerank（TEI 的 /rerank）。URL 空＝本機 CPU cross-encoder；key 為 Bearer，repr 不印
+    rerank_remote_url: str
+    rerank_remote_api_key: str = field(repr=False)
     # trusted_market_data.py（M4a）
     trusted_data_enabled: bool
     # agentic_qa / query_planner（M5）—— M5 里程碑只在本區段內加鍵
@@ -694,6 +697,8 @@ def _load() -> Settings:
         # 實測值 + 忙碌餘裕，否則 rerank 靜默 fail-open 形同全關（M1b 基準線 10/10 逾時）。
         ask_rerank_timeout=float(os.getenv("ASK_RERANK_TIMEOUT", "60")),
         rerank_model=os.getenv("RERANK_MODEL", "BAAI/bge-reranker-v2-m3"),
+        rerank_remote_url=os.getenv("RERANK_REMOTE_URL", "").strip().rstrip("/"),
+        rerank_remote_api_key=os.getenv("RERANK_REMOTE_API_KEY", "").strip(),
         trusted_data_enabled=_flag("TRUSTED_DATA_ENABLED", "1"),
         # agentic_qa / query_planner（M5）—— M5 里程碑只在本區段內加鍵
         qa_planner_model=resolve_model(TASK_QA_PLANNER),
