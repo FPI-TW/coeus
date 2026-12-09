@@ -122,6 +122,7 @@ data/.incidents-container/
 data/.incidents-host/
 data/.incidents-security/
 data/.incidents-feed/
+data/.incidents-rerank/
 # 容器／主機探針依 tier 去抖的連續失敗次數（scripts/_health_streak.sh）。遺失只會讓確認期重新起算。
 data/.health-streaks/
 # 結果檔（app/services/data_health.py 的 db_audit／r2_reconcile／retrieval_regression、security_ops 的 audit_anchor）：

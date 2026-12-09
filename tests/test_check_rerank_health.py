@@ -125,11 +125,12 @@ def _closed_url() -> str:
 def run_probe(env_text: str | None, **extra) -> subprocess.CompletedProcess:
     """以一份臨時的 .env 跑探針；`env_text=None` 表示那份檔案不存在。"""
     env = {k: v for k, v in os.environ.items() if not k.startswith(("RERANK_", "FEED_HEALTH_"))}
-    with tempfile.TemporaryDirectory() as tmp:
-        env_file = Path(tmp) / ".env"
+    with tempfile.TemporaryDirectory() as d:
+        # 變數名 `p`：tests/test_env_loading.py 的守門以名字分辨暫存目錄下的 .env 與 repo 根的 .env
+        p = Path(d) / ".env"
         if env_text is not None:
-            env_file.write_text(env_text, encoding="utf-8")
-        env.update({"RERANK_HEALTH_ENV_FILE": str(env_file), "RERANK_HEALTH_TIMEOUT": "3",
+            p.write_text(env_text, encoding="utf-8")
+        env.update({"RERANK_HEALTH_ENV_FILE": str(p), "RERANK_HEALTH_TIMEOUT": "3",
                     "RERANK_HEALTH_RETRY_WAIT": "0", **extra})
         return subprocess.run(["bash", str(PROBE)], capture_output=True, text=True, env=env, timeout=60)
 
