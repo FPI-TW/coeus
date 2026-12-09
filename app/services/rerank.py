@@ -8,6 +8,11 @@ fail-open：載入/推論失敗回原融合序。
 非 FlagEmbedding.FlagReranker——後者在 transformers>=5 呼叫已移除的
 tokenizer.prepare_for_model 而 AttributeError（embed 的 BGEM3FlagModel 走另一路徑不受影響）。
 transformers/torch 皆既有依賴，故仍零新增。
+
+`RERANK_REMOTE_URL` 有值時改走遠端 GPU 上的 TEI（text-embeddings-inference）`/rerank`
+（`_RemoteCrossEncoder`），本機不載入模型。遠端錯誤只讓該次請求 fail-open，不觸發
+`_load_failed` 熔斷：Pod 晃一下不該讓 rerank 關到重啟為止。只有暖機時確認遠端跑的
+不是 `RERANK_MODEL` 才熔斷（分數尺度不同，寧可關掉）。
 """
 
 from __future__ import annotations
@@ -28,6 +33,9 @@ _lock = threading.Lock()
 # CPU 推論分批：單一大 batch 會一路算完才返回；分批使 deadline 檢查有中止點
 # （逾時被放棄的背景工作在批次邊界收手，不再燒 CPU、不再占住 rerank semaphore）。
 _BATCH_SIZE = 16
+# 遠端一次送一個請求：TEI 的 --max-client-batch-size 預設 32；超過才分批（每批一次網路往返）。
+_REMOTE_BATCH_SIZE = 32
+_REMOTE_CONNECT_TIMEOUT = 10.0
 
 
 class _CrossEncoder:
@@ -62,6 +70,58 @@ class _CrossEncoder:
             return logits.tolist()
 
 
+class _RemoteCrossEncoder:
+    """TEI `/rerank` 的 HTTP 客戶端，compute_score 介面同 `_CrossEncoder`。
+
+    一律要 raw_scores 再在這裡做 sigmoid，不依賴 TEI 的正規化，語意與本機路徑相同。
+    TEI 回傳依分數排過序的 `[{index, score}]`，依 index 排回輸入順序。
+    截斷交給 TEI（模型上限），不是本機路徑的 512 token；超過 512 token 的片段分數可能不同。
+    """
+
+    batch_size = _REMOTE_BATCH_SIZE
+
+    def __init__(self, base_url: str, api_key: str = "", *, client=None):
+        self._base = base_url.rstrip("/")
+        if client is None:
+            import httpx
+
+            headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+            client = httpx.Client(
+                headers=headers,
+                timeout=httpx.Timeout(60.0, connect=_REMOTE_CONNECT_TIMEOUT),
+            )
+        self._client = client
+
+    def compute_score(self, pairs, normalize: bool = False, timeout: float | None = None) -> list[float]:
+        pairs = list(pairs)
+        if not pairs:
+            return []
+        query = pairs[0][0]
+        if any(q != query for q, _ in pairs):
+            raise ValueError("remote rerank: 同一次呼叫只能有一個 query")
+        kwargs = {"timeout": timeout} if timeout is not None else {}
+        resp = self._client.post(
+            f"{self._base}/rerank",
+            json={"query": query, "texts": [p for _, p in pairs], "raw_scores": True, "truncate": True},
+            **kwargs,
+        )
+        resp.raise_for_status()
+        scores: list[float | None] = [None] * len(pairs)
+        for item in resp.json():
+            scores[int(item["index"])] = float(item["score"])
+        if any(s is None for s in scores):
+            raise ValueError("remote rerank: 回傳筆數與輸入不符")
+        if normalize:
+            return [1.0 / (1.0 + math.exp(-s)) for s in scores]
+        return [float(s) for s in scores]
+
+    def served_model(self) -> str:
+        """TEI `/info` 的 model_id；連不上時拋例外。"""
+        resp = self._client.get(f"{self._base}/info", timeout=_REMOTE_CONNECT_TIMEOUT)
+        resp.raise_for_status()
+        return str(resp.json().get("model_id", ""))
+
+
 def _get_model():
     """回單例 cross-encoder；載入失敗回 None 並熔斷（不再重試），呼叫端 fail-open。"""
     global _model, _load_failed
@@ -75,7 +135,14 @@ def _get_model():
         if _load_failed:
             return None
         try:
-            _model = _CrossEncoder(get_settings().rerank_model)  # CPU
+            settings = get_settings()
+            if settings.rerank_remote_url:
+                # 不連網：建構只準備 client，遠端可不可用由每次請求各自 fail-open
+                _model = _RemoteCrossEncoder(
+                    settings.rerank_remote_url, settings.rerank_remote_api_key
+                )
+            else:
+                _model = _CrossEncoder(settings.rerank_model)  # CPU
         except Exception:
             _load_failed = True
             logger.warning("rerank model load failed; disabling rerank", exc_info=True)
@@ -88,8 +155,29 @@ def warmup() -> bool:
 
     冷載入實測 44-52s：不預載則首個帶 rerank 的請求必然把載入時間算進逾時預算而
     fail-open，rerank 形同關閉直到有請求「犧牲」一次。
+
+    遠端模式不載入模型，改成確認 TEI 跑的是 `RERANK_MODEL`：不符就熔斷（分數尺度不同）；
+    連不上只記警告、不熔斷，之後的請求各自 fail-open。
     """
-    return _get_model() is not None
+    global _model, _load_failed
+    model = _get_model()
+    if not isinstance(model, _RemoteCrossEncoder):
+        return model is not None
+    expected = get_settings().rerank_model
+    try:
+        served = model.served_model()
+    except Exception:
+        logger.warning("remote rerank unreachable at warmup; requests will fail open", exc_info=True)
+        return True
+    if served != expected:
+        logger.error(
+            "remote rerank serves %r but RERANK_MODEL is %r; disabling rerank", served, expected
+        )
+        with _lock:
+            _model = None
+            _load_failed = True
+        return False
+    return True
 
 
 def rerank_scores(
@@ -106,16 +194,24 @@ def rerank_scores(
     model = _get_model()
     if model is None:
         return []
+    remote = isinstance(model, _RemoteCrossEncoder)
+    batch_size = model.batch_size if remote else _BATCH_SIZE
     scores: list[float] = []
-    for i in range(0, len(passages), _BATCH_SIZE):
+    for i in range(0, len(passages), batch_size):
         if deadline is not None and _monotonic() >= deadline:
             logger.warning(
                 "rerank deadline reached after %d/%d passages; aborting",
                 i, len(passages),
             )
             return []
-        batch = passages[i : i + _BATCH_SIZE]
-        raw = model.compute_score([(query, p) for p in batch], normalize=True)
+        batch = passages[i : i + batch_size]
+        pairs = [(query, p) for p in batch]
+        if remote:
+            # HTTP 逾時綁剩餘期限：被放棄的請求不再占住 rerank 名額
+            timeout = None if deadline is None else max(0.1, deadline - _monotonic())
+            raw = model.compute_score(pairs, normalize=True, timeout=timeout)
+        else:
+            raw = model.compute_score(pairs, normalize=True)
         if isinstance(raw, (int, float)):
             raw = [raw]
         scores.extend(float(s) for s in raw)
