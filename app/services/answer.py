@@ -1961,7 +1961,7 @@ async def _faithfulness_spot_check(qa_id: str, answer: str, context: str) -> Non
     **比對基準是模型當時真正看到的那份參考片段，不是從 evidence 帳本回查。**
     先前是後者，兩個缺陷疊在一起，而且都是靜默的（2026-08-21 以生產原始輸入重跑實測）：
 
-    1. **payload 大到必然逾時。** `resolve_evidence_texts` 每份證據取 4000 字，而問答的
+    1. **payload 大到必然逾時。** 當時的帳本回查每份證據取 4000 字，而問答的
        `MAX_REPORTS` 是 15，`15 × 4000 = 60000` 字——量到的 ground payload 正是
        59,979／60,176／62,062 字，三次都精準停在 `FAITHFULNESS_TIMEOUT` 的 60.0 秒。
        證據 4～6 份那幾筆（payload 24k）則 18.9 秒就回來了。逾時有兩種長相：一個字都

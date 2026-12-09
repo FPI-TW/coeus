@@ -1,5 +1,5 @@
 # Coeus 運作流程編排
-# 流程：deps/db/schema → sample → extract → worklist → [LLM 標註] → ingest → serve
+# 流程：deps/db/schema → extract_all → tag_all_cli → ingest_all → serve
 # 詳見 docs/WORKFLOW.md
 
 PORT ?= 8097
@@ -39,10 +39,10 @@ DUMP_CONTAINER ?= $(DB_CONTAINER)
 DOCKER := $(shell if docker info >/dev/null 2>&1; then echo docker; elif command -v docker.exe >/dev/null 2>&1; then echo docker.exe; else echo docker; fi)
 COMPOSE := $(DOCKER) compose
 
-.PHONY: help deps db schema schema-check schema-version schema-stamp-baseline setup sample extract worklist prep tag-info \
-        ingest ingest-lowio restore-durability align boilerplate \
+.PHONY: help deps db schema schema-check schema-version schema-stamp-baseline setup \
+        ingest-lowio restore-durability align boilerplate \
         serve serve-dev serve-preview search build-web build-info \
-        stats reset-db clean-data pipeline summaries signals takeaways titles brief \
+        stats reset-db clean-data summaries signals takeaways titles brief \
         estimate backfill-status \
         eval-compare eval-gate \
         up-edge down-edge edge-logs edge-reload up-clamav down-clamav clamav-smoke \
@@ -85,30 +85,9 @@ schema-stamp-baseline:  ## 既有庫導入 Alembic：零 drift＋全庫備份才
 
 setup: deps schema  ## 一次完成基礎建設（deps + db + schema）
 
-# ───── 管線（LLM 標註前）─────
-sample:  ## ① 分層抽樣 ~80 檔
-	uv run python scripts/select_sample.py
-
-extract:  ## ② 抽文字 + 檔名 metadata
-	uv run python scripts/extract_batch.py
-
-worklist:  ## ③ 產工作清單 + 分批（resume-aware）
-	uv run python scripts/make_worklist.py
-
-prep: sample extract worklist  ## ①②③ 一次跑完（停在 LLM 標註前）
-
-tag-info:  ## ④ 印出 LLM 標註步驟說明
-	@echo "④ 市場標註走 LLM 批次（非 make）："
-	@echo "   uv run python scripts/extract_all.py && uv run python scripts/tag_all_cli.py --workers 8"
-	@echo "   （tag_all_cli 讀 extract_all 的 data/extracted/<hash>.json 快取）"
-	@echo "   產出 data/tags/<file_hash>.json，完成後執行：make ingest"
-
-# ───── 管線（LLM 標註後）─────
-ingest:  ## ⑤ 切塊 + BGE-M3 嵌入 + upsert pgvector（首次下載模型 ~2-4GB）
-	uv run python scripts/run_ingest.py
-
+# ───── 管線 ─────
 # export-omit:begin
-ingest-lowio:  ## ⑤b 離線全量導入：關 fsync 降 I/O（僅限「沒對外服務」時用；自動還原）
+ingest-lowio:  ## 離線全量導入：關 fsync 降 I/O（僅限「沒對外服務」時用；自動還原）
 	bash scripts/ingest_lowio.sh
 
 restore-durability:  ## 還原 Postgres 耐久性設定（ingest-lowio 異常中斷時的保險）
@@ -257,8 +236,6 @@ clamav-smoke:  ## 上傳掃描冒煙（EICAR→FOUND、PDF→OK；可帶 SMOKE_P
 	uv run python scripts/clamav_smoke.py $(if $(SMOKE_PDF),--pdf "$(SMOKE_PDF)")
 
 # ───── 維運 ─────
-pipeline: prep tag-info  ## 跑 ①②③ 並提示 LLM 標註步驟
-
 reset-db:  ## 清空 canonical 與向量表（保留 schema）
 	$(DOCKER) exec $(DB_CONTAINER) psql -U postgres -d $(DB_NAME) \
 	  -c "TRUNCATE research.report_chunk, research.research_report CASCADE;"

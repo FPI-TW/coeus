@@ -109,7 +109,7 @@ class ReadingApiBase(unittest.TestCase):
         self._orig = {
             k: getattr(_dep_mod(k), k)
             for k in (
-                "SessionFactory", "fetch_doc", "fetch_takeaways", "fetch_signals",
+                "SessionFactory", "fetch_doc", "fetch_report_id", "fetch_takeaways", "fetch_signals",
                 "fetch_instrument_names", "fetch_similar", "fetch_chunk_content",
                 "READING_TEXT_MAX_CHARS",
             )
@@ -118,6 +118,7 @@ class ReadingApiBase(unittest.TestCase):
         # 預設：一篇有全文、無摘錄、無訊號、查不到 chunk 的報告
         self._set(
             fetch_doc=self._async(_doc()),
+            fetch_report_id=self._async("rep-1"),
             fetch_takeaways=self._async([]),
             fetch_signals=self._async([]),
             fetch_instrument_names=self._async({}),
@@ -164,7 +165,7 @@ class ValidationTests(ReadingApiBase):
         self.assertEqual(_authed_client().get("/api/reading/nope").status_code, 422)
 
     def test_unknown_hash_404_on_all_three_endpoints(self):
-        self._set(fetch_doc=self._async(None))
+        self._set(fetch_doc=self._async(None), fetch_report_id=self._async(None))
         client = _authed_client()
         self.assertEqual(client.get(f"/api/reading/{HASH}").status_code, 404)
         self.assertEqual(client.get(f"/api/reading/{HASH}/text").status_code, 404)

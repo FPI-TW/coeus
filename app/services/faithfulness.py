@@ -9,9 +9,6 @@ numeric_support_rate。分數是「來源支持度／待複核」，非真實性
   faithfulness — 可用假 judge 做決定性單測，eval/ragas_metrics.py 亦復用之。
 - 生產進入點 check_faithfulness（judge 走 `llm_http` 非串流 JSON 模式；model 不在白名單時不送出、
   記 degraded(account)；仍可注入假 judge）。
-- resolve_evidence_texts：把 EvidenceLedger 的 corpus 證據回查成文字（碰 DB，另測）。
-  帳本只存來源身分不存文字（見 evidence.py），故 grounding 前必須回查；corpus 的
-  chunk_id 實務多為 NULL，回查落在 report_id 粒度——v1 已知限制。
 
 契約 judge：async judge(system: str, user: str) -> dict | list | None。
 
@@ -32,10 +29,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from sqlalchemy import text as sql_text
-
 from app.services import llm_http
-from app.services.evidence import EvidenceLedger
 from app.services.judge_schema import (
     DECLARED_LINEAGE_PREFIX,
     JUDGE_SCHEMA_VERSION,
@@ -410,7 +404,7 @@ async def check_faithfulness(
     model: str = DEFAULT_MODEL,
     timeout: float = 60.0,
 ) -> FaithfulnessResult:
-    """對 text 做 grounding 查核。context_texts＝已解析的證據文字（見 resolve_evidence_texts）。
+    """對 text 做 grounding 查核。context_texts＝已解析的證據文字。
 
     - judge 未提供 → 走 _default_judge（白名單 model 走 `llm_http`，其餘不送出、記 degraded(account)）。
     - decompose 失敗 → degraded（fail-open，不阻擋交付）。
@@ -494,48 +488,3 @@ def summarize_claims(claims: list[ClaimVerdict], *, degraded: bool) -> Faithfuln
         claims=claims,
         degraded=degraded,
     )
-
-
-# ── 證據回查（碰 DB；帳本只存身分，corpus 落 report_id 粒度）──
-
-# 單筆 corpus 證據回查的字元上限：避免整份長研報灌爆 grounding payload。
-_MAX_CHARS_PER_EVIDENCE = 4000
-
-
-async def resolve_evidence_texts(
-    ledger: EvidenceLedger,
-    session,
-    *,
-    evidence_ids: list[str] | None = None,
-    max_chars: int = _MAX_CHARS_PER_EVIDENCE,
-) -> list[str]:
-    """把帳本的 corpus 證據回查成文字（依 report_id 取該報告 chunk 串接，capped）。
-
-    evidence_ids 給定時只回查那些證據（供研報逐節查核，只餵該節被分配的證據）；
-    None 則回查整份帳本。external 證據的快照內容不在庫內（帳本只有 snapshot_ref/
-    content_hash），故略過——無法在庫內驗證的外部數值主張，check_faithfulness 會因缺
-    context 判 no_source。
-    """
-    if evidence_ids is None:
-        candidates = list(ledger)
-    else:
-        candidates = [ev for eid in evidence_ids if (ev := ledger.get(eid)) is not None]
-    seen_reports: set[str] = set()
-    texts: list[str] = []
-    for ev in candidates:
-        if ev.kind != "corpus" or not ev.report_id or ev.report_id in seen_reports:
-            continue
-        seen_reports.add(ev.report_id)
-        rows = (
-            await session.execute(
-                sql_text(
-                    "SELECT content FROM research.report_chunk "
-                    "WHERE report_id = :rid ORDER BY chunk_index"
-                ),
-                {"rid": ev.report_id},
-            )
-        ).all()
-        joined = "\n".join(r[0] for r in rows if r[0])
-        if joined.strip():
-            texts.append(joined[:max_chars])
-    return texts

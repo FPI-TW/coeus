@@ -131,11 +131,7 @@ class SpotCheckTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(seen["contexts"], [])
 
     async def test_no_longer_resolves_evidence_texts(self):
-        """帳本回查那條路是逾時的來源，抽查這條路徑不得再碰它。
-
-        `resolve_evidence_texts` 本身仍留著——研報逐節查核靠它，且它只餵該節分配到的
-        證據，payload 天生就小。
-        """
+        """帳本回查那條路是逾時的來源（已整支移除），抽查這條路徑不得再長回來。"""
         self.assertFalse(hasattr(A, "resolve_evidence_texts"))
 
     async def test_spot_check_failopen_on_grounding_error(self):

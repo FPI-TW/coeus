@@ -34,7 +34,7 @@
 
 抓不到的：表格被抽成一欄一欄（日期與公司一欄、評等另一欄）時，原文裡沒有完整的索引列，
 LLM 卻會自己拼回去（凱基 Radar Monthly）；孤立的單列評等異動也不成群。2026-10 盤點這類約
-占索引表訊號的 6%，由修復批次 `scripts/repair_rating_index.py` 以證據本身的長相補刪。
+占索引表訊號的 6%。
 
 ## 只用在哪裡
 
@@ -117,30 +117,3 @@ def strip_rating_index(text: str | None) -> str:
     if len(kept) < len(text) * MIN_KEEP_FRAC:
         return text
     return kept
-
-
-def index_lines(text: str | None) -> list[str]:
-    """索引表裡被剔除的那些列（`strip_rating_index` 退回原文時一樣回傳）。"""
-    if not text:
-        return []
-    lines = text.split("\n")
-    return [lines[i] for i in sorted(index_line_numbers(text))]
-
-
-def evidence_from_index(evidence: str | None, code: str, lines: list[str]) -> bool:
-    """訊號的評等證據是否抄自索引列：同一日期，且該列含代碼或證據的第一個詞。
-
-    LLM 回的證據會補字（`(6488` 寫成 `(6488 TT)`），也會把下一行的代碼併進來（凱基雙欄封面
-    `03/31 台新新光金 持有 增加持股` 的 `(2887)` 在下一行），所以不比全文、只比日期加一個錨點。
-    """
-    m = _DATE_RE.match(evidence or "")
-    if not m:
-        return False
-    date_token = m.group(0).strip()
-    rest = (evidence or "")[m.end():].split()
-    anchors = [code] + rest[:1]
-    for line in lines:
-        lm = _DATE_RE.match(line)
-        if lm and lm.group(0).strip() == date_token and any(a and a in line for a in anchors):
-            return True
-    return False

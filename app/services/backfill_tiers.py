@@ -485,10 +485,6 @@ def plan_round(candidates: Sequence[Candidate], *, token_budget: int | None, max
     return RoundPlan(selected=tuple(selected), tokens=used, stopped_by=stopped, oversized=tuple(oversized))
 
 
-def chunked(items: Sequence, size: int) -> list[Sequence]:
-    return [items[i:i + size] for i in range(0, len(items), size)]
-
-
 def measured_tokens(rows: Iterable[Mapping], hashes: set[str]) -> tuple[int, int]:
     """用量檔新增的行裡，屬於這批研報、派生任務的 (token 合計, 有 usage 的呼叫數)。重試的每一次都算（都計費）。"""
     total = calls = 0

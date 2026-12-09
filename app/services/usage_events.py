@@ -236,10 +236,6 @@ class UsageAccumulator:
 _ACC = UsageAccumulator()
 
 
-def accumulator() -> UsageAccumulator:
-    return _ACC
-
-
 def reset(max_keys: int | None = None) -> UsageAccumulator:
     global _ACC
     _ACC = UsageAccumulator(max_keys if max_keys is not None else _ACC.max_keys)

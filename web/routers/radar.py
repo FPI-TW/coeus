@@ -51,6 +51,11 @@ router = APIRouter()
 _CATALOG_CACHE = TTLCache(
     ttl=get_settings().radar_catalog_cache_ttl, max_entries=256, name="radar_catalog"
 )
+# 市場 facets 只隨 q 變，而目錄回應的鍵還含市場、排序與分頁：同一個 q 換市場或翻頁時
+# 回應快取撲空，facets 卻是同一份。另存一格，省掉那次重跑的三層聚合（同一個 TTL）。
+_FACETS_CACHE = TTLCache(
+    ttl=get_settings().radar_catalog_cache_ttl, max_entries=256, name="radar_catalog_facets"
+)
 # 最新評等變動：每次要對整張 report_signal 開一次 window（devdb 一萬三千列約 60 ms），而研報庫
 # 首頁是預設落地頁。資料與目錄同一個更新頻率，所以共用同一個 TTL 旋鈕；鍵只有 limit。
 _RATING_CHANGES_CACHE = TTLCache(
@@ -106,7 +111,10 @@ async def radar_instruments(
             page = await deps.list_radar_instruments(
                 session, market=market, q=q, limit=limit, offset=offset, sort=sort
             )
-            facets = await deps.fetch_catalog_facets(session, q=q)
+            facets = _FACETS_CACHE.get(q)
+            if facets is None:
+                facets = await deps.fetch_catalog_facets(session, q=q)
+                _FACETS_CACHE.put(q, facets)
             rows = page.items
             total = page.total
             latest_overall = page.latest_report_date

@@ -1,6 +1,5 @@
 """全量導入：串流 per-hash 抽取快取 + tags → chunk → BGE-M3 嵌入 → upsert pgvector。
 
-與 run_ingest.py 的差異：
 - 逐檔串流 data/extracted/<hash>.json（不整批載入記憶體；E1c）
 - 啟動時一次撈出 DB 既有 file_hash 作續傳集合（不必逐筆查 exists）
 - 單筆失敗記錄到 data/ingest_failures.log 後繼續，不中斷長跑

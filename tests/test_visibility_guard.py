@@ -57,7 +57,6 @@ _EXEMPT = {
     ("app/services/store.py", "reanchor_takeaways"): "批次重錨摘錄（回填抽取後）",
     ("app/services/store.py", "report_exists"): "批次去重判斷：隱藏的研報仍在庫裡，不可重複入庫",
     ("app/services/store.py", "search_chunks"): "只給開發 CLI scripts/search.py 用，不在 web 路徑",
-    ("app/services/store.py", "fetch_chunk_embeddings"): "依已過濾過的 chunk id 取向量，不選篇",
     ("app/services/reading/queries.py", "_TAKEAWAYS_SQL"): "只以 fetch_doc（已過濾）回傳的 report_id 查",
 }
 

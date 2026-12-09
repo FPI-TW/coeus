@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.util
-import json
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -41,13 +38,6 @@ class RecordTests(unittest.TestCase):
             self.assertEqual(back["source"], "kgi")
             self.assertEqual(back["version"], cache.RECORD_VERSION)
 
-    def test_legacy_record_gets_honest_defaults(self):
-        rec = cache.record_from_legacy({"file_hash": "h", "file_name": "f", "text": "t", "char_count": 1,
-                                        "scanned": False, "language": "zh", "is_admin": False})
-        self.assertEqual(rec["extractor"], "pypdf")
-        self.assertEqual(rec["extraction_version"], cache.LEGACY_VERSION)
-        self.assertEqual(rec["blocks"], [])
-
     def test_iter_is_sorted_and_flags_unreadable(self):
         with tempfile.TemporaryDirectory() as d:
             cd = Path(d)
@@ -58,7 +48,6 @@ class RecordTests(unittest.TestCase):
             recs = list(cache.iter_records(cd))
             self.assertEqual([r.get("file_hash", "?")[:1] for r in recs], ["a", "b", "c", "?"])
             self.assertTrue(recs[-1]["_unreadable"])
-            self.assertEqual(cache.count_records(cd), 5)
 
     def test_cache_path_rejects_traversal(self):
         for bad in ("", "../x", ".x", "a/b"):
@@ -83,51 +72,6 @@ class StripTablesTests(unittest.TestCase):
     def test_inconsistent_index_returns_text_untouched(self):
         self.assertEqual(cache.strip_tables(self.TEXT, [["table", 1, 10, 999]]), self.TEXT)
         self.assertEqual(cache.strip_tables(self.TEXT, [["table", 1, 7, 16], ["table", 1, 3, 9]]), self.TEXT)
-
-
-class MigrationTests(unittest.TestCase):
-    def _load(self):
-        spec = importlib.util.spec_from_file_location("migrate_cache", ROOT / "scripts" / "migrate_extraction_cache.py")
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules["migrate_cache"] = mod
-        spec.loader.exec_module(mod)
-        return mod
-
-    def _src(self, d: Path) -> Path:
-        rows = [
-            {"file_hash": "h1", "file_name": "old.pdf", "text": "v1", "char_count": 2},
-            {"file_path": "/broken.pdf", "error": "boom", "_failed": True},
-            {"file_hash": "h2", "file_name": "two.pdf", "text": "t2", "char_count": 2},
-            {"file_hash": "h1", "file_name": "new.pdf", "text": "v2", "char_count": 2},
-        ]
-        src = d / "all.jsonl"
-        src.write_text("\n".join(json.dumps(r) for r in rows) + "\nnot-json\n", encoding="utf-8")
-        return src
-
-    def test_dry_run_writes_nothing(self):
-        mod = self._load()
-        with tempfile.TemporaryDirectory() as d:
-            dd = Path(d)
-            src = self._src(dd)
-            stats = mod.migrate(src, dd / "cache", apply=False, force=False)
-            self.assertEqual((stats["unique"], stats["dupes"], stats["failed_rows"], stats["bad_json"]), (2, 1, 1, 1))
-            self.assertFalse((dd / "cache").exists())
-            self.assertTrue(src.exists())
-
-    def test_apply_takes_last_row_and_keeps_existing(self):
-        mod = self._load()
-        with tempfile.TemporaryDirectory() as d:
-            dd = Path(d)
-            src = self._src(dd)
-            cd = dd / "cache"
-            mod.migrate(src, cd, apply=True, force=False)
-            self.assertEqual(cache.read_record("h1", cd)["file_name"], "new.pdf", "同 hash 取最後一行")
-            self.assertEqual(cache.read_record("h1", cd)["extraction_version"], cache.LEGACY_VERSION)
-            # 第二次：已存在者不覆寫
-            cache.write_record({"file_hash": "h1", "file_name": "fresh.pdf", "text": "v3"}, cd)
-            stats = mod.migrate(src, cd, apply=True, force=False)
-            self.assertEqual(stats["kept_existing"], 2)
-            self.assertEqual(cache.read_record("h1", cd)["file_name"], "fresh.pdf")
 
 
 class EndpointContractTests(unittest.TestCase):

@@ -14,7 +14,6 @@ sys.path.insert(0, str(REPO_ROOT))
 
 import app.services.retrieval_pipeline as rp  # noqa: E402
 from app.services import answer as ans  # noqa: E402
-from app.services import evidence as ev  # noqa: E402
 from app.services import scope_router as sr  # noqa: E402
 from app.services import trusted_market_data as tmd  # noqa: E402
 from app.services.rows import ChunkRow  # noqa: E402
@@ -99,7 +98,6 @@ class MainRagManifestTests(unittest.IsolatedAsyncioTestCase):
             ) = orig
 
         manifest = rec.kwargs["evidence_manifest"]
-        self.assertEqual(ev.validate_manifest(manifest), [])
         kinds = [d["kind"] for d in manifest["evidence"]]
         self.assertEqual(kinds, ["corpus"])
         corpus = manifest["evidence"][0]
@@ -155,7 +153,6 @@ class TrustedManifestTests(unittest.IsolatedAsyncioTestCase):
             rp.retrieve_context, ans._log_qa = orig
 
         manifest = rec.kwargs["evidence_manifest"]
-        self.assertEqual(ev.validate_manifest(manifest), [])
         self.assertEqual(len(manifest["evidence"]), 1)
         e = manifest["evidence"][0]
         self.assertEqual(e["kind"], "external")

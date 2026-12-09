@@ -24,10 +24,9 @@ from app.services.schema_migrations import schema_source_text  # noqa: E402
 
 SCHEMA_SQL = schema_source_text()
 
-# ANALYZE 這三處是「匯入的最後一步」——被砍掉或漏表都只留下靜默過期的統計。
+# ANALYZE 這兩處是「匯入的最後一步」——被砍掉或漏表都只留下靜默過期的統計。
 _INGEST_SCRIPTS = (
     "scripts/ingest_all.py",
-    "scripts/run_ingest.py",
     "scripts/sync_new_reports.py",
 )
 

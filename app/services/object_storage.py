@@ -114,10 +114,6 @@ class ObjectStorage:
     def enabled(self) -> bool:
         return self.mode != "local"
 
-    @property
-    def local_fallback_allowed(self) -> bool:
-        return self.mode in {"local", "hybrid"}
-
     def _build_client(self):
         """Build once behind ``_client_lock``; isolated for deterministic concurrency tests."""
         try:
@@ -390,15 +386,6 @@ class ObjectStorage:
             )
         except Exception as exc:
             raise ObjectStorageError(f"R2 presign failed: {exc}") from exc
-
-    @contextmanager
-    def downloaded_file(self, key: str, filename: str) -> Iterator[Path]:
-        """Download an object to a transient filename and remove it on every exit path."""
-        with TemporaryDirectory(prefix="report-mark-r2-") as directory:
-            target = Path(directory) / Path(filename).name
-            self._call("download_file", Bucket=self.settings.r2_bucket, Key=key, Filename=str(target))
-            yield target
-
 
 _STORAGE: ObjectStorage | None = None
 _STORAGE_LOCK = threading.Lock()

@@ -119,7 +119,7 @@ worker 數 × (DB_POOL_SIZE + DB_MAX_OVERFLOW) + 同時在跑的批次腳本數 
 
 ### 維運長查詢的豁免
 
-匯入流程最後的 `ANALYZE research.report_chunk` 可能久於 60 秒，而它是整條匯入的最後一步——被 timeout 砍掉時資料都已 commit，症狀只有 planner 統計靜默過期。三個呼叫點（`scripts/ingest_all.py`、`scripts/run_ingest.py`、`scripts/sync_new_reports.py`）都先呼叫 `db.relax_statement_timeout(session)`，值取自 `DB_MAINTENANCE_STATEMENT_TIMEOUT_MS`（預設 0＝不限）；`tests/test_db_engine.py` 靜態守住每個 `ANALYZE` 前面都有它。
+匯入流程最後的 `ANALYZE research.report_chunk` 可能久於 60 秒，而它是整條匯入的最後一步——被 timeout 砍掉時資料都已 commit，症狀只有 planner 統計靜默過期。兩個呼叫點（`scripts/ingest_all.py`、`scripts/sync_new_reports.py`）都先呼叫 `db.relax_statement_timeout(session)`，值取自 `DB_MAINTENANCE_STATEMENT_TIMEOUT_MS`（預設 0＝不限）；`tests/test_db_engine.py` 靜態守住每個 `ANALYZE` 前面都有它。
 
 它用 `SET LOCAL` 而非 `SET`：連線是池化的，SQLAlchemy 預設的 `reset_on_return="rollback"` 不會還原 GUC，`SET` 的豁免會跟著連線流到下一個借用者。
 

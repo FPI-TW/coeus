@@ -212,7 +212,7 @@ def route_system_prompt() -> str:
 def resolve_overview_route(question: str, today: date) -> RouteDecision | None:
     """確定性 overview 判定（零 LLM、零向量）；未命中回 None。
 
-    route_question 與 answer.py 首輪共用此 helper，規則單一來源（overview.py）。
+    answer.py 首輪用此 helper，規則單一來源（overview.py）。
     """
     if not detect_overview(question):
         return None
@@ -245,20 +245,6 @@ async def classify_non_overview(
     if scope is not None:
         return _decision(scope, decided_by=BY_LLM)
     return _decision(CORPUS_QA, decided_by=BY_FAIL_OPEN)
-
-
-async def route_question(
-    question: str,
-    *,
-    today: date,
-    model: str = ROUTE_MODEL,
-    timeout: float = ROUTE_TIMEOUT,
-) -> RouteDecision:
-    """完整路由唯一語意入口：overview 確定性優先 → 四類分類。today 注入保測試可決定性。"""
-    ov = resolve_overview_route(question, today)
-    if ov is not None:
-        return ov
-    return await classify_non_overview(question, model=model, timeout=timeout)
 
 
 def condense_route_system_prompt() -> str:

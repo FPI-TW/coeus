@@ -255,29 +255,6 @@ class ClassifyNonOverviewTests(unittest.TestCase):
             self.assertEqual(_run(sr.classify_non_overview("台積電展望")).scope, sr.CORPUS_QA)
 
 
-class RouteQuestionTests(unittest.TestCase):
-    def test_overview_precedence_no_llm(self):
-        called = False
-
-        async def fake_stream(prompt, **kw):
-            nonlocal called
-            called = True
-            yield "CORPUS_QA"
-
-        with mock.patch.object(sr, "stream_completion", fake_stream):
-            d = _run(sr.route_question("台灣市場有哪些券商的報告", today=date(2026, 7, 13)))
-        self.assertEqual(d.scope, sr.OVERVIEW)
-        self.assertFalse(called)
-
-    def test_falls_to_classifier(self):
-        async def fake_stream(prompt, **kw):
-            yield "OFF_TOPIC"
-
-        with mock.patch.object(sr, "stream_completion", fake_stream):
-            d = _run(sr.route_question("幫我寫一首詩", today=date(2026, 7, 13)))
-        self.assertEqual(d.scope, sr.OFF_TOPIC)
-
-
 class ParseCondenseRouteTests(unittest.TestCase):
     def test_standard_two_lines(self):
         q, s = sr.parse_condense_route("QUERY: 台積電先進封裝的展望\nROUTE: CORPUS_QA")

@@ -122,6 +122,22 @@ def _doc_sql() -> TextClause:
     )
 
 
+async def fetch_report_id(session: AsyncSession, file_hash: str) -> Optional[str]:
+    """只要 report_id 時用（相似研報）：條件與 `fetch_doc` 逐字相同，但不把整篇 `full_text` 撈回來。"""
+    row = (
+        await session.execute(
+            text(
+                "SELECT id::text FROM research.research_report r "
+                "WHERE file_hash = :file_hash "
+                f"AND {doc_type_enabled_sql('r', 'reading')} "
+                f"AND {visible_report_sql('r')}"
+            ),
+            {"file_hash": file_hash},
+        )
+    ).first()
+    return row[0] if row else None
+
+
 async def fetch_doc(session: AsyncSession, file_hash: str) -> Optional[DocRow]:
     """依 file_hash 取單篇研報；查無、非研究檔或已被隱藏 → None。
 
