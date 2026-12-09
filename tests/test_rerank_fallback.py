@@ -5,6 +5,7 @@
 
 import json
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -40,8 +41,11 @@ def _scored(n):
 
 
 class _Clock:
+    """假時鐘。從真實的 monotonic 起算：`retrieval_pipeline._rerank_stage` 用真實時鐘算 deadline，
+    起點寫死的話，開機時間比它短的機器上 deadline 會落在假時鐘之前、rerank 直接中止。"""
+
     def __init__(self):
-        self.now = 1000.0
+        self.now = time.monotonic()
 
     def __call__(self) -> float:
         return self.now
