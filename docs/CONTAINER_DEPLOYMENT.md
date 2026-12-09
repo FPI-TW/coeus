@@ -285,6 +285,64 @@ curl -sS -o /dev/null -w '%{http_code}\n' -H 'Content-Type: application/json' \
 
 app 端：web 啟動日誌沒有上面兩種 `remote rerank …` 訊息，問一題之後日誌沒有 `rerank failed`，TEI 的 `/metrics` 裡 `te_request_count` 有增加。
 
+### Pod 不見時的重建
+
+RunPod 的 Pod 被回收或刪除後不會回來：要建一個新的，而對外網址帶 Pod id，所以 `RERANK_REMOTE_URL` 也要跟著換、web 要重啟。
+
+以 RunPod REST v2 建立（`Authorization: Bearer <RunPod 帳號金鑰>`）：
+
+```bash
+curl -sS -X POST https://api.runpod.io/v2/pods \
+  -H "Authorization: Bearer $RUNPOD_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"name": "coeus-rerank-tei",
+       "image": "ghcr.io/huggingface/text-embeddings-inference:89-1.10.0",
+       "cmd": ["--model-id", "BAAI/bge-reranker-v2-m3", "--dtype", "float32", "--max-client-batch-size", "64"],
+       "env": {"API_KEY": "<TEI 的 API_KEY>"},
+       "cloud": "COMMUNITY",
+       "gpu": {"id": "NVIDIA GeForce RTX 4090", "count": 1},
+       "disk": 30,
+       "ports": ["80/http"]}'
+```
+
+- 回應的 `id` 就是新網址裡的 Pod id（`https://<pod-id>-80.proxy.runpod.net`）。回應的 `env` 帶著 TEI 的 `API_KEY`，不要整份貼進日誌或工單。
+- `API_KEY` 沿用原來的值，app 端的 `RERANK_REMOTE_API_KEY` 就不用改。
+- Community Cloud 的 RTX 4090 在指定機房（`dataCenterIds`）或掛 volume 時常回 400 `There are no longer any instances available…`，所以上面兩者都不帶：權重每次重建都重新下載（約 2.3 GB），`/health` 要幾分鐘才回 200。不指定時偶爾也會回同一個 400，隔幾秒重試即可；一直沒有再考慮 `"cloud": "SECURE"`（單價較高）。
+- 停止是 `POST /v2/pods/<pod-id>/action`（本體 `{"action":"stop"}`），刪除是 `DELETE /v2/pods/<pod-id>`。停止只釋出 GPU、保留磁碟；不用的 Pod 直接刪。
+- 新 Pod 起來後照「驗證」一節確認，再改 `RERANK_REMOTE_URL` 並重啟 web。
+
+<!-- export-omit:begin -->
+廷豐兩台主機用 `scripts/recreate_rerank_pod.py` 做完上面整件事。它在辦公室主機由人執行（RunPod 的帳號金鑰只放這台，EC2 上沒有），只用標準庫：
+
+```bash
+# 建 Pod、等 /health、驗 /info 與 401，接回測試環境；印出的 sudo systemctl restart 要自己跑
+uv run python scripts/recreate_rerank_pod.py --apply test
+
+# 同一個 Pod 接到 EC2：先看計畫（不加 --yes 什麼都不做），確認後加 --yes
+uv run python scripts/recreate_rerank_pod.py --pod-id <pod-id> --apply ec2
+uv run python scripts/recreate_rerank_pod.py --pod-id <pod-id> --apply ec2 --yes
+
+# 兩個環境都接好後刪掉舊的（已被 RunPod 回收的 Pod 會略過）
+uv run python scripts/recreate_rerank_pod.py --pod-id <pod-id> --delete-old <舊 pod-id>
+```
+
+| 旗標 | 作用 |
+|---|---|
+| （不帶 `--apply`） | 建 Pod、驗證、印出網址與接回去的指令，不改任何環境 |
+| `--apply test` | 改辦公室主機部署目錄 `.env` 的 `RERANK_REMOTE_URL`（`--test-env-file`，預設 `~/projects/report-mark/.env`）：先備份成 `.env.bak-rerank-<時間>`、原子寫入、只動那一行。腳本不 sudo，重啟指令印出來由人執行 |
+| `--apply ec2` | 經 `ssh report-research-staging`（`--ec2-host`）對 `/home/ubuntu/report-mark/.env`（`--ec2-dir`）做同樣的替換，`sudo systemctl restart report-mark-web.service`，再等 `http://127.0.0.1:8097/readyz`（`--ec2-readyz-url`、`--readyz-timeout`，預設 300 秒）。**要 `--yes`**；沒有就只印計畫，連 Pod 都不建 |
+| `--pod-id <id>` | 沿用已建好的 Pod、不新建，照樣驗證；名稱不是 `coeus-rerank-tei` 就拒絕 |
+| `--delete-old <id>` | 新 Pod 驗證並接好之後刪掉舊 Pod。建新 Pod 之前先查名稱，不是 `coeus-rerank-tei` 就拒絕、什麼都不做；新 Pod 失敗時舊的不刪 |
+| `--cloud SECURE` | 改用 Secure Cloud。Community 沒有機器時腳本重試 `--create-attempts` 次（預設 6，間隔 `--create-retry-wait` 8 秒）後退出，不會自己改雲別 |
+| `--runpod-key-file`、`--tei-key-file` | 金鑰檔，預設 `~/.config/report-mark/runpod-api.key` 與 `~/.config/report-mark/runpod-tei.key`。金鑰不經 argv、不印出 |
+| `--health-timeout` | 等 `/health` 的上限，預設 1200 秒 |
+
+- `runpod-tei.key` 的內容要與兩個環境 `.env` 的 `RERANK_REMOTE_API_KEY` 相同：腳本只換網址，不碰金鑰那一行。
+- `.env` 裡要已經有一行 `RERANK_REMOTE_URL=`（不含註解掉的）；沒有或有兩行以上時腳本拒絕修改。
+- 驗證失敗（`/health` 逾時、`/info` 的模型不符、不帶金鑰的 `/rerank` 不是 401）時不改任何環境，新 Pod 留著並持續計費：只是起得慢就以 `--pod-id` 再跑一次，不要了就刪掉。
+- EC2 的步驟中途失敗時訊息會說停在哪一步（`.env` 沒換、換了但沒重啟、重啟後 `/readyz` 沒過）；web 重啟期間問答中斷，約一分鐘。
+- 接好之後 web 的啟動日誌不應有 `remote rerank serves …` 或 `remote rerank unreachable at warmup`。
+<!-- export-omit:end -->
+
 ## 對外入口
 
 web 預設只發佈在 `127.0.0.1:8097`（`WEB_PUBLISH`）。對外上傳 API（`POST /external/v1/uploads`）的 body 最大到 `UPLOAD_MAX_BYTES`（預設 25 MiB），代理的 body 上限要比它寬<!-- export-omit:begin -->（`deploy/nginx.conf` 給 `/external/` 30m）<!-- export-omit:end -->，否則超限的請求拿到代理的 HTML 錯誤頁而不是 413 JSON。對外一律經部署方自備的 TLS 反向代理：非 localhost 的明文 HTTP 不會建立登入 session。代理不在同一台主機的 loopback 時，App 看到的來源是 Docker 網路的閘道位址，要把它列進 `REPORT_MARK_TRUSTED_PROXY_CIDRS`，或改用共享祕密 `REPORT_MARK_EDGE_SECRET`（代理注入 `X-Edge-Secret`）<!-- export-omit:begin -->，規則見 `docs/EXTERNAL_ACCESS.md`<!-- export-omit:end -->。對外 API（`/external/v1/*`）要讓代理透傳 `Authorization`。
