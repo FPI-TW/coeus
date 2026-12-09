@@ -75,17 +75,25 @@ class _FakeTEI:
 
 
 class _ModuleStateCase(unittest.TestCase):
-    """還原模組層的 `_model`／`_load_failed`，測試之間互不污染。"""
+    """還原模組層的模型單例、熔斷旗標與遠端健康狀態，測試之間互不污染。"""
+
+    _STATE = {
+        "_model": None, "_load_failed": False,
+        "_fallback_model": None, "_fallback_load_failed": False,
+        "_remote_failures": 0, "_remote_down": False,
+        "_remote_retry_at": 0.0, "_remote_probing": False,
+    }
 
     def setUp(self):
-        saved = (rr._model, rr._load_failed)
+        saved = {name: getattr(rr, name) for name in self._STATE}
 
         def _restore():
-            rr._model, rr._load_failed = saved
+            for name, value in saved.items():
+                setattr(rr, name, value)
 
         self.addCleanup(_restore)
-        rr._model = None
-        rr._load_failed = False
+        for name, value in self._STATE.items():
+            setattr(rr, name, value)
 
     def install(self, tei: _FakeTEI, api_key: str = "") -> rr._RemoteCrossEncoder:
         enc = tei.encoder(api_key)
@@ -368,8 +376,19 @@ class RemoteFailOpenTests(_ModuleStateCase):
 
 
 class RemoteWarmupTests(_ModuleStateCase):
+    def setUp(self):
+        super().setUp()
+        # 暖機會載入本機退路模型：換成假的，不載真的權重
+        patcher = mock.patch.object(rr, "_CrossEncoder", return_value=object())
+        self.local_ctor = patcher.start()
+        self.addCleanup(patcher.stop)
+
     def _settings(self):
-        return mock.patch.object(rr, "get_settings", lambda: mock.Mock(rerank_model=MODEL))
+        settings = mock.Mock(
+            rerank_model=MODEL, rerank_remote_failure_threshold=2,
+            rerank_remote_retry_seconds=60.0, rerank_fallback_candidates=16,
+        )
+        return mock.patch.object(rr, "get_settings", lambda: settings)
 
     def test_matching_model_keeps_rerank_on(self):
         tei = _FakeTEI(model_id=MODEL)

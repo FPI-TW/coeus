@@ -10,9 +10,15 @@ tokenizer.prepare_for_model 而 AttributeError（embed 的 BGEM3FlagModel 走另
 transformers/torch 皆既有依賴，故仍零新增。
 
 `RERANK_REMOTE_URL` 有值時改走遠端 GPU 上的 TEI（text-embeddings-inference）`/rerank`
-（`_RemoteCrossEncoder`），本機不載入模型。遠端錯誤（連線、逾時、HTTP 狀態、JSON 形狀）
-只讓該次請求 fail-open，不觸發 `_load_failed` 熔斷：遠端晃一下不該讓 rerank 關到重啟為止。
+（`_RemoteCrossEncoder`）。遠端錯誤（連線、逾時、HTTP 狀態、JSON 形狀）只讓該次請求
+fail-open，不觸發 `_load_failed` 熔斷：遠端晃一下不該讓 rerank 關到重啟為止。
 只有暖機時確認遠端跑的不是 `RERANK_MODEL` 才熔斷（分數尺度不同，寧可關掉）。
+
+遠端模式的退路：暖機時另外載入本機 `_CrossEncoder`（`_fallback_model`）。遠端連續失敗
+`RERANK_REMOTE_FAILURE_THRESHOLD` 次就標記「遠端不可用」，之後的請求改用本機 CPU 打分，
+候選數由 `candidate_limit` 壓到 `RERANK_FALLBACK_CANDIDATES`（CPU 跑不動遠端的候選數）。
+不可用期間每 `RERANK_REMOTE_RETRY_SECONDS` 秒放一個請求先讀遠端的 `/info` 試探，成功就恢復。
+失敗的那一筆請求本身仍是 fail-open，不在同一筆裡改跑 CPU。
 
 兩條路徑的截斷不同：本機在 tokenizer 截到 512 token；遠端交給 TEI 截到模型上限
 （bge-reranker-v2-m3 為 8192 token）。query＋片段不超過 512 token 時兩邊看到的輸入相同；
@@ -21,10 +27,13 @@ transformers/torch 皆既有依賴，故仍零新增。
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import logging
 import math
 import threading
 from time import monotonic as _monotonic
+from urllib.parse import urlsplit
 
 from app.config import get_settings
 
@@ -44,6 +53,27 @@ _REMOTE_BATCH_SIZE = 64
 _REMOTE_CONNECT_TIMEOUT = 10.0
 # 沒有 deadline 的呼叫（離線量測）用的讀取逾時；線上一律由 deadline 換算。
 _REMOTE_DEFAULT_TIMEOUT = 60.0
+# 不可用期間試探遠端 `/info` 的逾時：試探那一筆請求最多多等這麼久才改用本機。
+_REMOTE_PROBE_TIMEOUT = 3.0
+
+# 遠端模式的本機退路模型（本機模式不使用，恆為 None）。載入失敗只代表沒有退路，
+# 不動 `_load_failed`：遠端可用時照用遠端。
+_fallback_model = None
+_fallback_load_failed = False
+_fallback_lock = threading.Lock()
+
+# 遠端健康狀態；讀寫都在 `_health_lock` 內（`candidate_limit` 的唯讀判斷除外）。
+_health_lock = threading.Lock()
+_remote_failures = 0  # 連續失敗次數；任何一次成功歸零
+_remote_down = False
+_remote_retry_at = 0.0  # monotonic；不可用期間下一次可以試探的時間
+_remote_probing = False  # 已有一個請求在試探：同一時間只放一個
+
+# 這一次 rerank 實際打分的後端（"remote"｜"local"）。呼叫端以 `track_backend()` 放一個 dict，
+# `asyncio.to_thread` 複製 context 後執行緒寫進同一個 dict。
+_backend_report: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "rerank_backend_report", default=None
+)
 
 
 def _sigmoid(x: float) -> float:
@@ -145,15 +175,22 @@ class _RemoteCrossEncoder:
             return [_sigmoid(s) for s in scores]
         return list(scores)
 
-    def served_model(self) -> str:
+    def served_model(self, timeout: float = _REMOTE_CONNECT_TIMEOUT) -> str:
         """TEI `/info` 的 model_id；連不上或非 2xx 時拋例外。"""
         resp = self._client.get(
             f"{self._base}/info",
             headers=self._headers,
-            timeout=self._timeout(_REMOTE_CONNECT_TIMEOUT),
+            timeout=self._timeout(timeout),
         )
         resp.raise_for_status()
         return str(resp.json().get("model_id", ""))
+
+    def host(self) -> str:
+        """log 用：只有主機名，不含路徑、查詢字串與帳密。"""
+        try:
+            return urlsplit(self._base).hostname or "?"
+        except ValueError:
+            return "?"
 
     def close(self) -> None:
         self._client.close()
@@ -162,7 +199,8 @@ class _RemoteCrossEncoder:
 def _get_model():
     """回單例 cross-encoder；載入失敗回 None 並熔斷（不再重試），呼叫端 fail-open。
 
-    遠端模式回 `_RemoteCrossEncoder`：建構不連網、不 import torch／transformers。"""
+    遠端模式回 `_RemoteCrossEncoder`：建構不連網、不 import torch／transformers
+    （本機退路模型另由 `_get_fallback_model` 載入）。"""
     global _model, _load_failed
     if _model is not None:
         return _model
@@ -189,14 +227,140 @@ def _get_model():
     return _model
 
 
+def _get_fallback_model():
+    """遠端模式的本機退路 cross-encoder（單例）；載入失敗回 None 且不再重試。
+
+    與 `_get_model` 分開的鎖與旗標：退路載不起來只是沒有退路，不可以熔斷遠端。"""
+    global _fallback_model, _fallback_load_failed
+    if _fallback_model is not None:
+        return _fallback_model
+    if _fallback_load_failed:
+        return None
+    with _fallback_lock:
+        if _fallback_model is not None:
+            return _fallback_model
+        if _fallback_load_failed:
+            return None
+        try:
+            _fallback_model = _CrossEncoder(get_settings().rerank_model)  # CPU
+        except Exception:
+            _fallback_load_failed = True
+            logger.warning(
+                "local fallback reranker load failed; remote rerank has no fallback", exc_info=True
+            )
+            return None
+    return _fallback_model
+
+
+def _note_remote_success(model) -> None:
+    global _remote_failures, _remote_down, _remote_probing
+    with _health_lock:
+        was_down, failures = _remote_down, _remote_failures
+        _remote_failures = 0
+        _remote_down = False
+        _remote_probing = False
+    if was_down:
+        logger.info(
+            "remote rerank recovered host=%s after %d consecutive failures; using remote again",
+            model.host(), failures,
+        )
+
+
+def _note_remote_failure(model, *, force_down: bool = False) -> None:
+    """記一次遠端失敗；連續達門檻（或 force_down）就標記不可用。不可用期間的失敗把下次試探往後推。"""
+    global _remote_failures, _remote_down, _remote_retry_at, _remote_probing
+    settings = get_settings()
+    with _health_lock:
+        _remote_failures += 1
+        failures = _remote_failures
+        _remote_probing = False
+        _remote_retry_at = _monotonic() + settings.rerank_remote_retry_seconds
+        tripped = not _remote_down and (
+            force_down or failures >= settings.rerank_remote_failure_threshold
+        )
+        if tripped:
+            _remote_down = True
+    if tripped:
+        logger.warning(
+            "remote rerank unavailable host=%s after %d consecutive failures;"
+            " falling back to local reranker, retry in %ss",
+            model.host(), failures, settings.rerank_remote_retry_seconds,
+        )
+
+
+def _claim_probe() -> bool:
+    """不可用期間，重試間隔到了且沒有別的請求在試探時回 True（並佔住試探名額）。"""
+    global _remote_probing
+    with _health_lock:
+        if not _remote_down or _remote_probing or _monotonic() < _remote_retry_at:
+            return False
+        _remote_probing = True
+        return True
+
+
+def _probe_remote(model, deadline: float | None) -> bool:
+    """讀遠端 `/info` 試探；模型相符才算恢復。失敗（含模型不符）維持不可用，不熔斷。"""
+    timeout = _REMOTE_PROBE_TIMEOUT
+    if deadline is not None:
+        timeout = max(0.1, min(timeout, deadline - _monotonic()))
+    try:
+        served = model.served_model(timeout=timeout)
+        expected = get_settings().rerank_model
+        if served != expected:
+            raise ValueError(f"remote rerank serves {served!r}, expected {expected!r}")
+    except Exception as exc:
+        logger.debug("remote rerank probe failed: %s", type(exc).__name__)
+        _note_remote_failure(model)
+        return False
+    _note_remote_success(model)
+    return True
+
+
+def _pick_backend(model, deadline: float | None):
+    """這一次打分用哪個後端：回 (model, "remote"｜"local")。
+
+    本機模式恆為本機。遠端模式在遠端可用、或沒有退路模型時用遠端；不可用時用本機退路，
+    重試間隔到了的那一個請求先試探遠端，成功就用遠端。"""
+    if not isinstance(model, _RemoteCrossEncoder):
+        return model, "local"
+    if not _remote_down:
+        return model, "remote"
+    fallback = _get_fallback_model()
+    if fallback is None:
+        return model, "remote"  # 沒有退路：照舊每筆都試遠端
+    if _claim_probe() and _probe_remote(model, deadline):
+        return model, "remote"
+    return fallback, "local"
+
+
+def candidate_limit(top_m: int) -> int:
+    """遠端不可用且有本機退路時，把候選數壓到 `RERANK_FALLBACK_CANDIDATES`；其他情況原值。
+
+    本機模式 `_remote_down` 恆為 False，所以不受影響。"""
+    if top_m <= 0 or not _remote_down or _fallback_load_failed:
+        return top_m
+    return min(top_m, get_settings().rerank_fallback_candidates)
+
+
+@contextlib.contextmanager
+def track_backend():
+    """包住一次 rerank 呼叫，yield 一個 dict；實際打分後 `dict["backend"]` 是 "remote" 或 "local"。"""
+    report: dict = {}
+    token = _backend_report.set(report)
+    try:
+        yield report
+    finally:
+        _backend_report.reset(token)
+
+
 def warmup() -> bool:
     """預載模型（web 啟動時於背景執行緒呼叫）。回模型是否可用；不拋例外。
 
     冷載入實測 44-52s：不預載則首個帶 rerank 的請求必然把載入時間算進逾時預算而
     fail-open，rerank 形同關閉直到有請求「犧牲」一次。
 
-    遠端模式不載入模型，改成確認 TEI 跑的是 `RERANK_MODEL`：不符就熔斷（分數尺度不同）；
-    連不上只記警告、不熔斷，之後的請求各自 fail-open。
+    遠端模式先確認 TEI 跑的是 `RERANK_MODEL`：不符就熔斷（分數尺度不同）；連不上不熔斷，
+    直接標記遠端不可用（之後依重試間隔試探）。接著載入本機退路模型；退路載入失敗只記警告。
     """
     global _model, _load_failed
     model = _get_model()
@@ -206,7 +370,9 @@ def warmup() -> bool:
     try:
         served = model.served_model()
     except Exception:
-        logger.warning("remote rerank unreachable at warmup; requests will fail open", exc_info=True)
+        logger.warning("remote rerank unreachable at warmup; using local fallback", exc_info=True)
+        _note_remote_failure(model, force_down=True)
+        _get_fallback_model()
         return True
     if served != expected:
         logger.error(
@@ -220,6 +386,7 @@ def warmup() -> bool:
         except Exception:
             pass
         return False
+    _get_fallback_model()
     return True
 
 
@@ -233,14 +400,24 @@ def rerank_scores(
     中止在批次邊界生效。compute_score 恆回 list；保留 float→list 防禦以相容注入 fake 的單測。
 
     遠端模式每批（64 筆）一個 HTTP 請求，逾時＝剩餘 deadline（下限 0.1 秒）；遠端錯誤
-    以例外往上拋，由 rerank_scored 接住 fail-open，不熔斷。
+    以例外往上拋，由 rerank_scored 接住 fail-open，不熔斷，只記進遠端健康狀態。
+    遠端不可用時改用本機退路（`_pick_backend`）；候選數超過 `RERANK_FALLBACK_CANDIDATES`
+    （候選數算好之後遠端才被標記不可用）就回 []，不讓 CPU 跑遠端的候選數。
     """
     if not passages:
         return []
-    model = _get_model()
-    if model is None:
+    primary = _get_model()
+    if primary is None:
         return []
-    remote = isinstance(model, _RemoteCrossEncoder)
+    model, backend = _pick_backend(primary, deadline)
+    remote = backend == "remote"
+    if model is not primary:
+        limit = get_settings().rerank_fallback_candidates
+        if len(passages) > limit:
+            logger.warning(
+                "rerank fallback skipped: %d passages exceed local limit %d", len(passages), limit
+            )
+            return []
     batch_size = model.batch_size if remote else _BATCH_SIZE
     scores: list[float] = []
     for i in range(0, len(passages), batch_size):
@@ -255,12 +432,20 @@ def rerank_scores(
         if remote:
             # HTTP 逾時綁剩餘期限：被放棄的請求不再占住 rerank 名額
             timeout = None if deadline is None else max(0.1, deadline - _monotonic())
-            raw = model.compute_score(pairs, normalize=True, timeout=timeout)
+            try:
+                raw = model.compute_score(pairs, normalize=True, timeout=timeout)
+            except Exception:
+                _note_remote_failure(model)
+                raise
+            _note_remote_success(model)
         else:
             raw = model.compute_score(pairs, normalize=True)
         if isinstance(raw, (int, float)):
             raw = [raw]
         scores.extend(float(s) for s in raw)
+    report = _backend_report.get()
+    if report is not None:
+        report["backend"] = backend
     return scores
 
 

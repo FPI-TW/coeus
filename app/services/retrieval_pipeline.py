@@ -13,7 +13,7 @@ import time
 from app.services.answer import Source, build_context, selection_order
 from app.services.db import SessionFactory
 from app.services.embed import embed_query_cached
-from app.services.rerank import rerank_scored
+from app.services.rerank import candidate_limit, rerank_scored, track_backend
 from app.services.retrieval import hybrid_search
 from app.services.textnorm import clean_text
 
@@ -35,12 +35,14 @@ async def _run_rerank(question, scored, *, top_m, timer, deadline, stats=None):
         started_at = time.monotonic()
         if stats is not None:
             stats["rerank_queue_ms"] = round((started_at - queued_at) * 1000, 1)
-        result = await asyncio.to_thread(
-            rerank_scored, question, scored, top_m=top_m, timer=timer,
-            deadline=deadline,
-        )
+        with track_backend() as report:
+            result = await asyncio.to_thread(
+                rerank_scored, question, scored, top_m=top_m, timer=timer,
+                deadline=deadline,
+            )
         if stats is not None:
             stats["rerank_compute_ms"] = round((time.monotonic() - started_at) * 1000, 1)
+            stats["rerank_backend"] = report.get("backend")
         return result
 
 
@@ -91,6 +93,14 @@ async def _rerank_stage(
     return reranked, applied
 
 
+def rerank_backend_label(stats: dict) -> str:
+    """`qa_timing` 的 `rerank_backend`：實際打分的後端（`remote`｜`local`），rerank 沒套用時 `none`。
+
+    逾時的那一筆背景工作可能晚一點才寫進 `rerank_backend`，所以一律先看 `rerank_applied`。"""
+    backend = stats.get("rerank_backend")
+    return backend if stats.get("rerank_applied") and backend in ("remote", "local") else "none"
+
+
 def rerank_head_first(scored, *, top_m, max_passages, now=None, relative_window_days=None):
     """把「選篇政策會接納的研報」的 chunk 排到最前面，回 (scored, head 筆數)；head＝其中融合序前 top_m 個。
 
@@ -130,7 +140,8 @@ def rerank_head_first(scored, *, top_m, max_passages, now=None, relative_window_
 
 async def ask_rerank_top_m(configured: int, user_id: str | None = None) -> int:
     """問答路徑這一題的 rerank 候選數：`configured`（`answer.ASK_RERANK_TOP_M`，環境變數 `ASK_RERANK_ENABLED`
-    關時為 0＝上限關）AND 功能旗標 `ask.rerank`（Admin v2 的降級開關；DB 沒有覆寫或讀不到＝開，行為不變）。
+    關時為 0＝上限關）AND 功能旗標 `ask.rerank`（Admin v2 的降級開關；DB 沒有覆寫或讀不到＝開，行為不變），
+    遠端 rerank 不可用、改用本機 CPU 退路期間再壓到 `RERANK_FALLBACK_CANDIDATES`（`rerank.candidate_limit`）。
 
     只給問答路徑用：`retrieve_context` 本身不讀旗標——評測（`eval/run_ragas.py`）
     以 `rerank_top_m` 明確指定 rerank 開關，線上降級不可以靜默改掉它的設定（批次不讀 web 的旗標，設計 §1.4）。
@@ -139,7 +150,9 @@ async def ask_rerank_top_m(configured: int, user_id: str | None = None) -> int:
         return 0
     from app.services import feature_flags  # 函式內 import：與 answer 之間的取用一律如此（循環依賴是刻意的）
 
-    return configured if await feature_flags.policy("ask.rerank", user_id) else 0
+    if not await feature_flags.policy("ask.rerank", user_id):
+        return 0
+    return candidate_limit(configured)
 
 
 async def retrieve_context(
