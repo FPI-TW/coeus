@@ -218,7 +218,7 @@ services:
 
 ## 遠端 GPU rerank（TEI）
 
-選配，預設關。問答的 cross-encoder rerank 預設在 web 容器內以 CPU 推論；設了 `RERANK_REMOTE_URL` 之後改打另一台 GPU 主機上的 [text-embeddings-inference](https://github.com/huggingface/text-embeddings-inference)（TEI）`/rerank`，web 不再載入本機的 reranker。嵌入模型不受影響。
+選配，預設關。問答的 cross-encoder rerank 預設在 web 容器內以 CPU 推論；設了 `RERANK_REMOTE_URL` 之後改打另一台 GPU 主機上的 [text-embeddings-inference](https://github.com/huggingface/text-embeddings-inference)（TEI）`/rerank`。web 仍會載入本機的 reranker 當退路：遠端連續失敗就改用本機 CPU，候選數上限降為 `RERANK_FALLBACK_CANDIDATES`（預設 16），遠端恢復後自動切回（細節見 `docs/ARCHITECTURE.md` 的 rerank 契約）。記憶體需求因此與本機模式相同。嵌入模型不受影響。
 
 ### 伺服器
 
