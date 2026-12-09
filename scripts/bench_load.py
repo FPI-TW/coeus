@@ -27,6 +27,7 @@ HTTP 模式會真的消耗 LLM 額度；`--offline-rerank` 只用本機模型與
 用法：
   python3 scripts/bench_load.py --repeat 1 --concurrency 1        # 單條成本（預設）
   python3 scripts/bench_load.py --repeat 2 --concurrency 3        # 打滿併發閘
+  python3 scripts/bench_load.py --limit 8 --label gpu-c16-p1      # 多輪對照時給每一輪一個標籤
   python3 scripts/bench_load.py --dry-run                         # 只印計畫，不送請求
 
 退出碼：0＝全部請求完成；1＝有請求失敗（仍會寫出結果檔）；2＝前置條件不成立
@@ -226,6 +227,12 @@ def run_offline_rerank(*, repeat: int, threads: int, pairs: int) -> dict:
     model = rerank._get_model()
     if model is None:
         raise RuntimeError("本機沒有可用的 rerank 模型快取")
+    if not isinstance(model, rerank._CrossEncoder):
+        # 設了 RERANK_REMOTE_URL 時 _get_model() 回的是遠端客戶端，沒有本機的 tokenizer 與模型可比。
+        raise RuntimeError(
+            "--offline-rerank 只量本機 CPU 的 cross-encoder，但目前的 rerank 後端是遠端"
+            "（RERANK_REMOTE_URL 有值）；清掉該環境變數再跑，遠端後端用 scripts/compare_rerank_backends.py 量"
+        )
 
     question = "台積電的先進製程資本支出與營收展望如何？"
     phrases = (
@@ -293,6 +300,9 @@ def run_bench(args) -> dict:
     print(f"端點      /api/{args.endpoint}")
     print(f"計畫      {len(plan)} 個請求 × 併發 {args.concurrency}")
     print(f"逾時      {args.timeout:.0f}s／請求")
+    label = getattr(args, "label", None)
+    if label:
+        print(f"標籤      {label}")
     print("提醒      每個請求會呼叫 LLM，實際消耗 API 額度。")
     if args.dry_run:
         print("（--dry-run：不送出任何請求）")
@@ -347,6 +357,7 @@ def run_bench(args) -> dict:
     first_token = [r["t_token_s"] for r in ok if "t_token_s" in r]
     return {
         "kind": "bench",
+        "label": label,
         "endpoint": args.endpoint,
         "base": args.base,
         "concurrency": args.concurrency,
@@ -363,6 +374,7 @@ def run_bench(args) -> dict:
             "total_p95_s": round(percentile(totals, 0.95), 2),
             "total_max_s": round(max(totals), 2) if totals else 0.0,
             "first_token_p50_s": round(percentile(first_token, 0.5), 2),
+            "first_token_p95_s": round(percentile(first_token, 0.95), 2),
         },
     }
 
@@ -377,6 +389,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--concurrency", type=int, default=1, help="併發數（/api/ask 的閘上限是 3）")
     p.add_argument("--timeout", type=float, default=600.0, help="單一請求逾時秒數")
     p.add_argument("--out-dir", default=str(DEFAULT_OUT_DIR), help="結果檔輸出目錄")
+    p.add_argument("--label", default=None, help="這一輪的標籤（例如 gpu-c50-p3），原樣寫進結果 JSON")
     p.add_argument("--dry-run", action="store_true", help="只印計畫，不送請求")
     p.add_argument("--offline-rerank", action="store_true", help="本機模型微基準，不送 HTTP 請求")
     p.add_argument("--torch-threads", type=int, default=4, help="離線微基準的 PyTorch 執行緒數")
@@ -423,7 +436,7 @@ def main(argv: list[str] | None = None) -> int:
     print("")
     print(f"完成      {s['ok']}/{s['n']} 成功｜錯誤 {s['errors']}｜排隊 {s['queued']}")
     print(f"延遲      p50 {s['total_p50_s']}s／p95 {s['total_p95_s']}s／max {s['total_max_s']}s")
-    print(f"首 token  p50 {s['first_token_p50_s']}s")
+    print(f"首 token  p50 {s['first_token_p50_s']}s／p95 {s['first_token_p95_s']}s")
     print(f"結果      {out_path}")
     print(f"下一步    python3 scripts/analyze_resource_usage.py --bench {out_path}")
     return 1 if s["errors"] else 0

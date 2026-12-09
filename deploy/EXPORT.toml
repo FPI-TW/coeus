@@ -134,6 +134,7 @@ include = [
   "tests/test_clamd.py",
   "tests/test_claude_cli.py",
   "tests/test_claude_lock.py",
+  "tests/test_compare_rerank_backends.py",
   "tests/test_concurrency_gate.py",
   "tests/test_config.py",
   "tests/test_connector_sync.py",

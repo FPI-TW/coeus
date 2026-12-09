@@ -60,6 +60,7 @@ files = [
   "scripts/build_info.py",
   "scripts/clamav_smoke.py",
   "scripts/compare_extractors.py",
+  "scripts/compare_rerank_backends.py",
   "scripts/connector_sync.py",
   "scripts/create_admin.py",
   "scripts/db_audit.py",
