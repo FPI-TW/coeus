@@ -246,6 +246,8 @@ files = [
   "scripts/analyze_resource_usage.py",
   # 辦公室主機的容器 DB 專用（docker exec report-mark-postgres）
   "scripts/ingest_lowio.sh",
+  # 遠端 GPU rerank 的 RunPod Pod 重建（在辦公室主機由人執行，改兩台主機 .env 的 RERANK_REMOTE_URL）
+  "scripts/recreate_rerank_pod.py",
   # 源頭 repo 的歸屬清單、交付清單與交付打包工具（不隨交付物）
   "deploy/OWNERSHIP.toml",
   "deploy/EXPORT.toml",
