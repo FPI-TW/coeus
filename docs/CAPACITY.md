@@ -13,10 +13,11 @@
 | `scripts/collect_resource_usage.py` | 常駐取樣，只記錄事實 → `data/metrics/resource-YYYYMMDD.jsonl` | 跑在常駐 unit 裡，必須極度不容易壞；任何判定邏輯都是它的風險來源 |
 | `scripts/analyze_resource_usage.py` | 讀 JSONL，算分位數、成長率與選型建議 | 判定會反覆修改，且是離線唯讀，改壞了不影響資料 |
 | `scripts/bench_load.py` | 對真實 `/api/ask` 打可控負載；另有離線 rerank 微基準 | 被動監控量不到問答的尖峰（見「效力邊界」） |
+| `scripts/compare_rerank_backends.py` | 本機 CPU 與遠端 GPU 兩個 rerank 後端的比對：遠端 smoke、同一批候選的名次與分數 | 換後端前要先知道名次有沒有動，而這件事不該花 LLM 額度（見「遠端 GPU rerank 的量法」） |
 
 **觀測與判定分離**（與 `scripts/check_web_health.sh`／`scripts/incident_handler.sh` 同一種分工）：取樣器沒有門檻、沒有告警、沒有非零退出碼。
 
-**取樣器與分析器都用系統的 `/usr/bin/python3`、不 import `app.*`、不需要 `.venv`**：相依 `.venv` 的量測工具會和被監控的服務一起死（`.venv` 損毀時正是最需要用量資料的時刻）。`bench_load.py` 的 HTTP 模式同樣只用標準庫；只有 `--offline-rerank` 會載入 `app.services.rerank`，要用 `uv run`。
+**取樣器與分析器都用系統的 `/usr/bin/python3`、不 import `app.*`、不需要 `.venv`**：相依 `.venv` 的量測工具會和被監控的服務一起死（`.venv` 損毀時正是最需要用量資料的時刻）。`bench_load.py` 的 HTTP 模式同樣只用標準庫；只有 `--offline-rerank` 會載入 `app.services.rerank`，要用 `uv run`。`compare_rerank_backends.py` 會 import `app.*`（排序一致性另要 DB 與本機模型權重），一律用 `uv run`。
 
 ```bash
 make metrics-once                      # 一次性快照（確認取樣器看得到哪些元件；不寫檔）
@@ -60,6 +61,56 @@ python3 scripts/analyze_resource_usage.py --bench data/metrics/bench-ask-<stamp>
 - 與 `eval/run_ragas.py` 的分工：那支評品質、刻意直接呼叫函式不經 HTTP；這支評資源成本，必須走真實端點——併發閘（`/api/ask` 上限 3）、SSE 串流與認證中介層都在 HTTP 那一層。<!-- export-omit:begin -->題目取自同一份凍結題集 `eval/ragas_questions.json`。<!-- export-omit:end -->
 - **避開批次**：壓測撞上每 3 小時的 `report-mark-sync` 時數字看起來正常卻是錯的。2026-08-28 實測：撞上 sync 的那一輪單條成本 654 核心秒、延遲 p50 110.8s，乾淨窗期是 354.5 核心秒、93.5s（**高估 85%**）。分析器偵測到 `BATCH_COMPONENTS` 在窗期內活躍時會把 `reliable` 設為 False 並印警語。
 - 壓測期間把取樣間隔調細（取樣器的 `--interval 5`）：20 秒一筆時，一條 60 秒的問答只落在 3 筆樣本上。分析器在窗期樣本 <5 筆或基線 <3 筆時會標警語。
+
+## 遠端 GPU rerank 的量法
+
+`RERANK_REMOTE_URL` 有值時，問答的 cross-encoder 重排改打遠端 TEI 的 `/rerank`（`app/services/rerank.py`），本機不載入模型。換後端要回答三件事，依序量；前兩步不呼叫 LLM。
+
+**1. 遠端能不能用（smoke）。** 只打遠端，不需要 DB，也不載入模型：
+
+```bash
+uv run python scripts/compare_rerank_backends.py --smoke              # 每種筆數計時 10 次，另暖機 1 次
+uv run python scripts/compare_rerank_backends.py --smoke --repeat 20
+```
+
+檢查三件事，全過退出碼才是 0：`/info` 的 `model_id` 等於 `RERANK_MODEL`（不同模型的分數尺度不同）、不帶 Bearer 的 `/rerank` 回 401（回 200 代表端點沒有設金鑰）、帶金鑰的分數都落在 [0,1]。另記 16 筆與 50 筆合成片段每次往返的 p50／p95，以及 1 筆極短片段的往返——後者推論時間趨近零，量到的幾乎就是網路往返（含 TLS 與代理），拿它從前兩個數字扣掉才是推論時間。請求照線上的批次大小送（`_RemoteCrossEncoder.batch_size`），超過的候選數會拆成多個請求，結果的 `requests_per_call` 記拆成幾個。網址與金鑰讀 `RERANK_REMOTE_URL`／`RERANK_REMOTE_API_KEY`（環境變數，沒有就讀 repo 根 `.env`；`--url` 只覆寫網址）；金鑰不印出、不進結果檔。
+
+**2. 名次有沒有動（排序一致性）。** 需要 DB 與本機的 BGE-M3、reranker 權重：
+
+```bash
+uv run python scripts/compare_rerank_backends.py                      # 題集前 8 題 × 16／50 個候選
+uv run python scripts/compare_rerank_backends.py --limit 4 --sizes 16
+```
+
+每題取問答路徑實際會送進 rerank 的候選——`hybrid_search`（`k` 用 `/api/ask` 的預設 8、`ASK_DENSE_SCAN`）之後經 `retrieval_pipeline.rerank_head_first`（`ASK_MAX_PASSAGES`、相對時間窗，問過去的題目不套窗），不帶篩選條件——同一組 (問題, 片段) 分別給本機 `_CrossEncoder` 與遠端打分。每題每種候選數記 Kendall tau（tau-b）、Spearman、前 5 名重疊數、名次是否完全一致、最大絕對分數差與兩邊耗時；結果檔每個候選只存 chunk_id、字數、分數與名次，**不存片段原文**。讀法：
+
+- 分數不會逐位相同：遠端的浮點精度與截斷由 TEI 決定，本機固定截 512 token。要看的是名次——`rerank_scored` 只用分數排序，選篇再取每篇前幾段，所以前幾名對調比尾端對調要緊。名次動了的題目，先看結果檔裡那幾個候選的 `chars`：長片段集中出現分數差，是截斷不同，不是模型不同。
+- 兩個後端都直接建構，不看 `RERANK_REMOTE_URL` 現在指向誰；本機那邊沒有併發也沒有排隊，耗時只是參考，不能當成端到端延遲。
+- 候選不足（語料撈不到那麼多）的題目會在摘要下方列出，那幾題的統計是在較少的候選上算的。
+- 這一步不設門檻、退出碼不代表結論（1＝有題目比不出來）。它也不是品質評測：名次一致只說明換後端不改變重排結果，改候選數對答案的影響要另跑 `eval/run_ragas.py`。
+
+**3. 端到端延遲。** 用 `scripts/bench_load.py` 的 HTTP 模式打真實 `/api/ask`（會用掉 LLM 額度）。後端與候選數由 web 的環境變數決定，**每換一組就改環境變數並重啟 web**，再跑一輪；`--label` 原樣寫進結果 JSON，事後對得回是哪一組：
+
+| 輪 | `RERANK_REMOTE_URL` | `ASK_RERANK_CANDIDATES` | `--concurrency` | `--label` 範例 |
+|---|---|---:|---:|---|
+| 1、2 | 空（CPU） | 16 | 1、3 | `cpu-c16-p1`、`cpu-c16-p3` |
+| 3、4 | 遠端 | 16 | 1、3 | `gpu-c16-p1`、`gpu-c16-p3` |
+| 5、6 | 遠端 | 50 | 1、3 | `gpu-c50-p1`、`gpu-c50-p3` |
+
+```bash
+python3 scripts/bench_load.py --limit 8 --concurrency 1 --label gpu-c16-p1
+python3 scripts/bench_load.py --limit 8 --concurrency 3 --label gpu-c16-p3
+```
+
+- 重啟後先等暖機結束再打：遠端模式的暖機會核對 `/info` 的模型，不符就把 rerank 關到下次重啟（log 有 `remote rerank serves … disabling rerank`），那一輪量到的是沒有重排的延遲。
+- **判定看 web log 的 `qa_timing`，不是只看 `bench_load` 的延遲**：每條問答一行，要是 `rerank_applied=True`、`rerank_timed_out=False`——遠端連不上或逾時是 fail-open，問答照樣回答、延遲甚至更短，只看延遲會把「重排沒套用」誤讀成「變快」。`rerank_compute_ms` 是交給執行緒到回來的時間（遠端模式含網路往返），`rerank_queue_ms` 是等 rerank 名額的時間；併發 3 時兩者要分開看。這些欄位只涵蓋首輪檢索。
+- `bench_load` 摘要的首 token p50／p95 是使用者實際等到第一個字的時間，含檢索、重排與 LLM 的首 token；重排只是其中一段，後端之間的差距以 `rerank_compute_ms` 為準。
+- 六輪用同一份題集、同樣的 `--limit`，且都在乾淨窗期跑：**避開批次**（見上一節，撞上 sync 的那一輪延遲會被拉長，CPU 那兩輪受影響最大），一輪跑不完就等下一個窗期，不要跨著批次跑。
+- `bench_load.py --offline-rerank` 只量本機 CPU 的 cross-encoder；設了 `RERANK_REMOTE_URL` 時它會直接報錯，要先清掉該變數。
+
+<!-- export-omit:begin -->
+廷豐的測試環境（辦公室主機）每 3 小時跑一次 `report-mark-sync`，六輪排在兩次 sync 之間；切換用的環境變數寫在主 checkout 的 repo 根 `.env`（web 啟動時讀），改完 `sudo systemctl restart report-mark-web.service`、等 `/healthz` 回綠。
+<!-- export-omit:end -->
 
 ## 實測結果
 
