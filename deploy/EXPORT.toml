@@ -358,6 +358,7 @@ exclude = [
   # 只驗廷豐主機層的測試（unit、探針、事件、主機的維運代理 unit 與 catalog、polkit、sync 殼、信標、R2 inbox、主機監控、歸屬清單）
   "tests/test_alert_script.py",
   "tests/test_batch_freshness.py",
+  "tests/test_check_rerank_health.py",
   "tests/test_clamav_deploy.py",
   "tests/test_container_host_probes.py",
   "tests/test_deploy_units.py",

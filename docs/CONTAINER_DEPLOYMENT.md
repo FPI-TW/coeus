@@ -163,6 +163,8 @@ docker compose up -d
 | `report-mark-host-incident.timer` | 廷豐主機層 | 事件處理 <!-- export-omit --> |
 | `report-mark-linebot-health.timer` | 廷豐主機層 | LINE bot 探針 <!-- export-omit --> |
 | `report-mark-linebot-incident.timer` | 廷豐主機層 | 事件處理 <!-- export-omit --> |
+| `report-mark-rerank-health.timer` | 廷豐主機層 | 遠端 rerank 探針 <!-- export-omit --> |
+| `report-mark-rerank-incident.timer` | 廷豐主機層 | 事件處理 <!-- export-omit --> |
 | `report-mark-security-health.timer` | 廷豐主機層 | 安全事件探針 <!-- export-omit --> |
 | `report-mark-security-incident.timer` | 廷豐主機層 | 事件處理 <!-- export-omit --> |
 
