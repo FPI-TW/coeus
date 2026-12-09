@@ -53,6 +53,8 @@ KNOWN_ENTRIES = {
 # 那時要照規矩載入 llm 檔並預檢，而不是擴充這份清單了事。
 NON_LLM_ENTRIES: dict[str, set[str]] = {
     "scripts/analyze_qa_log.py": {"NO_CONTEXT_MESSAGE", "OFF_TOPIC_MESSAGES"},
+    # CPU 與遠端 rerank 的比對：取與線上相同的候選，只打 cross-encoder，不呼叫 LLM
+    "scripts/compare_rerank_backends.py": {"rerank_head_first", "is_historical_question"},
     "scripts/eval_retrieval.py": {
         "_as_date", "build_context", "RECENCY_HALF_LIFE_DAYS", "RELEVANCE_BAND", "BAND_EPS", "ASK_DENSE_SCAN",
         "RETRIEVAL_K",
