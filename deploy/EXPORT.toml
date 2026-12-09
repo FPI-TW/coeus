@@ -374,6 +374,7 @@ exclude = [
   "tests/test_pipeline_heartbeat.py",
   "tests/test_publish_host_beacon.py",
   "tests/test_r2_inbox.py",
+  "tests/test_recreate_rerank_pod.py",
   "tests/test_resource_metrics.py",
   "tests/test_security_health_probe.py",
   "tests/test_sync_new_reports.py",
