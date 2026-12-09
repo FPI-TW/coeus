@@ -64,7 +64,7 @@ python3 scripts/analyze_resource_usage.py --bench data/metrics/bench-ask-<stamp>
 
 ## 遠端 GPU rerank 的量法
 
-`RERANK_REMOTE_URL` 有值時，問答的 cross-encoder 重排改打遠端 TEI 的 `/rerank`（`app/services/rerank.py`），本機不載入模型。換後端要回答三件事，依序量；前兩步不呼叫 LLM。
+`RERANK_REMOTE_URL` 有值時，問答的 cross-encoder 重排改打遠端 TEI 的 `/rerank`（`app/services/rerank.py`）；本機模型仍會載入，只在遠端不可用時當退路（候選數上限降為 `RERANK_FALLBACK_CANDIDATES`）。換後端要回答三件事，依序量；前兩步不呼叫 LLM。
 
 **1. 遠端能不能用（smoke）。** 只打遠端，不需要 DB，也不載入模型：
 
