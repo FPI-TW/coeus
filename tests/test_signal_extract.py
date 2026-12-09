@@ -18,7 +18,6 @@ from app.services.signal_extract import (  # noqa: E402
     ReportContext,
     build_rows,
     drop_implausible_targets,
-    eps_comparable,
     implausible_target_note,
     normalize_currency,
     normalize_rating,
@@ -129,26 +128,6 @@ class CurrencyTests(unittest.TestCase):
         self.assertEqual(normalize_currency("gbp"), "GBP")  # 未知代碼原樣大寫
         self.assertIsNone(normalize_currency(""))
         self.assertIsNone(normalize_currency(None))
-
-
-class EpsComparabilityTests(unittest.TestCase):
-    def _e(self, fy=2026, period="FY", currency="TWD", unit="per_share"):
-        return {"fiscal_year": fy, "period": period, "currency": currency, "unit": unit}
-
-    def test_all_same_comparable(self):
-        self.assertTrue(eps_comparable(self._e(), self._e()))
-
-    def test_different_fy_not_comparable(self):
-        self.assertFalse(eps_comparable(self._e(fy=2025), self._e(fy=2026)))
-
-    def test_different_currency_not_comparable(self):
-        self.assertFalse(eps_comparable(self._e(currency="TWD"), self._e(currency="USD")))
-
-    def test_different_period_not_comparable(self):
-        self.assertFalse(eps_comparable(self._e(period="FY"), self._e(period="1H")))
-
-    def test_different_unit_not_comparable(self):
-        self.assertFalse(eps_comparable(self._e(unit="per_share"), self._e(unit="total")))
 
 
 class StanceContractTests(unittest.TestCase):

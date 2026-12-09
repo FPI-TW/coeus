@@ -104,10 +104,6 @@ def clear_providers() -> None:
     _next_allowed_at.clear()
 
 
-def available_categories() -> tuple[Category, ...]:
-    return tuple(c for c in _CATEGORIES if c in _registry)
-
-
 _FILING_TERMS = ("公告", "財報", "法說", "年報", "季報", "財務報告")
 _RATE_TERMS = ("利率", "央行", "聯準會", "fed", "fomc", "升息", "降息", "基點")
 

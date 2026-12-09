@@ -246,9 +246,6 @@ class DocTypes:
     def enabled(self, doc_type: str | None, feature: str) -> bool:
         return feature in self.features.get(doc_type or "", frozenset())
 
-    def types_with(self, feature: str) -> tuple[str, ...]:
-        return tuple(t for t, fs in self.features.items() if feature in fs)
-
 
 def _default_doc_types() -> DocTypes:
     return DocTypes(features=MappingProxyType({

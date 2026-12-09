@@ -136,23 +136,6 @@ class StripTests(unittest.TestCase):
         self.assertEqual(R.strip_rating_index(""), "")
 
 
-class EvidenceFromIndexTests(unittest.TestCase):
-    """修復批次靠它挑出要刪的訊號：LLM 回的證據會補字、會把下一行的代碼併進來。"""
-
-    LINES = R.index_lines(KGI_DAILY_COVER + PADDING) + ["03/31 台新新光金 持有 增加持股"]
-
-    def test_matches_despite_llm_rewording(self):
-        self.assertTrue(R.evidence_from_index("06/30 環球晶 (6488 TT) 重啟評等 增加持股", "6488", self.LINES))
-
-    def test_matches_code_on_next_line_by_first_word(self):
-        self.assertTrue(R.evidence_from_index("03/31 台新新光金 (2887) 持有 增加持股", "2887", self.LINES))
-
-    def test_body_evidence_and_other_dates_do_not_match(self):
-        self.assertFalse(R.evidence_from_index("維持增加持股評等，目標價 1,350 元", "6488", self.LINES))
-        self.assertFalse(R.evidence_from_index("07/01 環球晶 (6488) 增加持股", "6488", self.LINES))
-        self.assertFalse(R.evidence_from_index(None, "6488", self.LINES))
-
-
 def _load_script(name: str):
     spec = importlib.util.spec_from_file_location(f"_ri_{name}", REPO_ROOT / "scripts" / f"{name}.py")
     mod = importlib.util.module_from_spec(spec)

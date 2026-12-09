@@ -259,7 +259,6 @@ class DocTypesSectionTests(_TmpCase):
         prof = self.load(self.OK + "[doc_types.memo]\nfeatures = [\"reading\", \"summary\"]\n")
         self.assertEqual(list(prof.doc_types.features), ["research", "non_research", "memo"])
         self.assertEqual(prof.doc_types.features["memo"], frozenset({"reading", "summary"}))
-        self.assertEqual(prof.doc_types.types_with("summary"), ("memo",))
         self.assertTrue(prof.doc_types.enabled("research", "search"))
         self.assertFalse(prof.doc_types.enabled("non_research", "search"))
         self.assertFalse(prof.doc_types.enabled(None, "search"))

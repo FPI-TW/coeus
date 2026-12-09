@@ -29,7 +29,7 @@ EXTRACTION_VERSION = "sig-2026-11-04.v2"
 
 # 批次視為「已擷取、不必重打 LLM」的版本。bump 版本但不想重跑全語料時，把舊版留在這裡：
 # 只比 EXTRACTION_VERSION 的話，一 bump 子集內約 6,300 篇全部變成待擷取，訊號段每輪 100 篇、
-# 連續燒好幾天 LLM 費用。v1 列的目標價錯誤由 scripts/repair_signal_values.py 零 LLM 修掉。
+# 連續燒好幾天 LLM 費用。v1 列的目標價錯誤已零 LLM 修掉。
 # 真的要重擷取就加 --reextract，或把該版本從這裡拿掉。
 REUSABLE_EXTRACTION_VERSIONS = frozenset({EXTRACTION_VERSION, "sig-2026-07-15.v1"})
 
@@ -234,12 +234,6 @@ def _coerce_year(value: object) -> Optional[int]:
             except ValueError:
                 return None
     return None
-
-
-def eps_comparable(a: dict, b: dict) -> bool:
-    """兩筆 EPS 是否可比：fiscal_year / period / currency / unit 全同才 True。"""
-    keys = ("fiscal_year", "period", "currency", "unit")
-    return all(a.get(k) == b.get(k) for k in keys)
 
 
 # ── LLM 必須回傳的固定 JSON schema（供 prompt 與解析對齊）──

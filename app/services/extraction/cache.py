@@ -15,7 +15,8 @@
 
 `blocks` 是 `[[type, page_no, start, end], …]`——序列化文字裡每個 Block 的字元區間，
 **只在 pdfplumber 路徑有值**；舊紀錄轉檔後為空、`extractor` 記 `pypdf`、
-`extraction_version` 記 `pypdf-legacy`（誠實：當年的 pypdf 版本沒記）。
+`extraction_version` 記 `pypdf-legacy`（誠實：當年的 pypdf 版本沒記；
+`scripts/ingest_all.py` 對缺欄位的紀錄也補這個值）。
 
 ## 寫入是原子的
 
@@ -35,7 +36,6 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[3]
 CACHE_DIR = ROOT / "data" / "extracted"
 RECORD_VERSION = 1
-LEGACY_VERSION = "pypdf-legacy"
 
 
 def cache_path(file_hash: str, cache_dir: Path = CACHE_DIR) -> Path:
@@ -71,20 +71,6 @@ def record_from_result(res: Any, path: Path, meta: Any, source: str | None) -> d
         "quality": dict(res.quality or {}),
         "blocks": [list(b) for b in res.blocks],
     }
-
-
-def record_from_legacy(rec: dict[str, Any]) -> dict[str, Any]:
-    """舊 `all.jsonl` 的一行 → version 1 紀錄。缺的抽取欄位填 legacy，不猜。"""
-    out = dict(rec)
-    out.setdefault("version", RECORD_VERSION)
-    out.setdefault("error", None)
-    out.setdefault("extractor", "pypdf")
-    out.setdefault("extraction_version", LEGACY_VERSION)
-    out.setdefault("page_count", None)
-    out.setdefault("pages_failed", [])
-    out.setdefault("quality", {})
-    out.setdefault("blocks", [])
-    return out
 
 
 def write_record(rec: dict[str, Any], cache_dir: Path = CACHE_DIR) -> Path:
@@ -124,10 +110,6 @@ def iter_records(cache_dir: Path = CACHE_DIR) -> Iterator[dict[str, Any]]:
             yield {"_unreadable": True, "file_path": str(p)}
             continue
         yield rec
-
-
-def count_records(cache_dir: Path = CACHE_DIR) -> int:
-    return sum(1 for _ in cache_dir.glob("*.json")) if cache_dir.exists() else 0
 
 
 # ── 給摘錄批次用：把表格從餵給 LLM 的文字裡拿掉 ────────────────────────────

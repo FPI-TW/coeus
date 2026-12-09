@@ -49,20 +49,6 @@ class ObjectKeyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             storage_module.original_object_key(digest, "no-extension")
 
-    def test_downloaded_file_is_removed_after_parser_scope(self):
-        storage = storage_module.ObjectStorage()
-        storage.settings = SimpleNamespace(r2_bucket="bucket")
-
-        def fake_call(method, **kwargs):
-            self.assertEqual(method, "download_file")
-            Path(kwargs["Filename"]).write_bytes(b"temporary pdf")
-
-        storage._call = fake_call
-        with storage.downloaded_file("originals/aa/example.pdf", "example.pdf") as path:
-            parent = path.parent
-            self.assertTrue(path.is_file())
-        self.assertFalse(parent.exists())
-
     def test_no_such_bucket_is_not_confirmed_object_missing(self):
         class _ClientError(Exception):
             response = {"Error": {"Code": "NoSuchBucket"}}

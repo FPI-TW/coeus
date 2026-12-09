@@ -1,9 +1,9 @@
 # tests/test_faithfulness.py
 """M8 忠實度查核（app/services/faithfulness.py）單元測試。
 
-judge 全用假物件（決定性、零真 LLM、零 DB）。resolve_evidence_texts 用假 session。
+judge 全用假物件（決定性、零真 LLM、零 DB）。
 涵蓋：數值主張偵測、decompose/ground primitive、check_faithfulness 各分支、
-fail-open（judge None → degraded）、evidence 回查、以及驗收準則「注入錯誤數字被標記」。
+fail-open（judge None → degraded）、以及驗收準則「注入錯誤數字被標記」。
 """
 import sys
 import unittest
@@ -424,47 +424,6 @@ class DefaultJudgeDegradedReasonTests(unittest.IsolatedAsyncioTestCase):
             F.DEGRADED_REASONS,
             {"unavailable", "timeout", "truncated", "empty", "parse", "schema", "content_risk", "account", "error"},
         )
-
-
-class ResolveEvidenceTextsTests(unittest.IsolatedAsyncioTestCase):
-    class _Result:
-        def __init__(self, rows):
-            self._rows = rows
-
-        def all(self):
-            return self._rows
-
-    class _FakeSession:
-        def __init__(self, by_rid):
-            self.by_rid = by_rid
-            self.calls = []
-
-        async def execute(self, stmt, params):
-            self.calls.append(params["rid"])
-            return ResolveEvidenceTextsTests._Result(
-                [(c,) for c in self.by_rid.get(params["rid"], [])]
-            )
-
-    async def test_resolves_corpus_dedupes_reports_skips_external(self):
-        from app.services.evidence import EvidenceLedger
-
-        led = EvidenceLedger()
-        led.add_corpus(report_id="r1", file_name="a.pdf")
-        led.add_corpus(report_id="r1", file_name="a.pdf")  # 同報告，去重
-        led.add_corpus(report_id="r2", file_name="b.pdf")
-        sess = self._FakeSession({"r1": ["台積電內文一", "內文二"], "r2": ["聯電內文"]})
-        out = await F.resolve_evidence_texts(led, sess)
-        self.assertEqual(sess.calls, ["r1", "r2"])  # 每報告一次
-        self.assertEqual(out, ["台積電內文一\n內文二", "聯電內文"])
-
-    async def test_caps_length(self):
-        from app.services.evidence import EvidenceLedger
-
-        led = EvidenceLedger()
-        led.add_corpus(report_id="r1", file_name="a.pdf")
-        sess = self._FakeSession({"r1": ["x" * 10000]})
-        out = await F.resolve_evidence_texts(led, sess, max_chars=100)
-        self.assertEqual(len(out[0]), 100)
 
 
 if __name__ == "__main__":

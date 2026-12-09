@@ -82,19 +82,6 @@ def write_stats(path: Path, stats: dict) -> None:
             tmp.unlink()
 
 
-def read_stats(path: Path) -> dict[str, int]:
-    """`write_stats` 的反向；缺檔或格式壞回空 dict。"""
-    try:
-        out = {}
-        for line in path.read_text(encoding="utf-8").splitlines():
-            key, _, value = line.partition("=")
-            if key and value.strip().lstrip("-").isdigit():
-                out[key] = int(value)
-        return out
-    except OSError:
-        return {}
-
-
 def append_failure(path: Path, connector: str, rel: str, stage: str, reason: str | None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     reason = (reason or "").replace("\t", " ").replace("\n", " ")
