@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -40,6 +41,27 @@ def _directives(path: Path, key: str) -> list[str]:
         if name.strip() == key:
             out.append(value.strip())
     return out
+
+
+def _seconds(path: Path, key: str) -> int:
+    """只收純秒數（`60`、`10s`）；unit 改用別的寫法時這裡要跟著認。"""
+    (value,) = _directives(path, key)
+    m = re.fullmatch(r"(\d+)s?", value)
+    if not m:
+        raise ValueError(f"{path.name} 的 {key} 不是秒數：{value}")
+    return int(m.group(1))
+
+
+def _period_and_offset(timer: Path) -> tuple[int, int]:
+    """`OnCalendar=*-*-* *:MM/N:SS` → （週期秒數, 每個週期內的觸發秒數）。只認這一種寫法，其餘直接失敗。"""
+    (spec,) = _directives(timer, "OnCalendar")
+    m = re.fullmatch(r"\*-\*-\* \*:(\d{2})/(\d+):(\d{2})", spec)
+    if not m:
+        raise ValueError(f"{timer.name} 不認得的 OnCalendar：{spec}")
+    minute, step, second = (int(g) for g in m.groups())
+    if 60 % step or minute >= step:
+        raise ValueError(f"{timer.name} 的 OnCalendar 在整點前後不等距：{spec}")
+    return step * 60, minute * 60 + second
 
 
 def _environment(path: Path) -> dict[str, str]:
@@ -328,7 +350,6 @@ class RerankUnitTests(unittest.TestCase):
         timeout = int(_directives(SERVICE, "TimeoutStartSec")[0])
         self.assertGreaterEqual(timeout, 2 * 10 + 5 + 10 + 10)  # 探針預設值下的最壞耗時
         self.assertLessEqual(timeout, 60)
-        self.assertEqual(_directives(TIMER, "OnUnitActiveSec"), ["2min"])
         self.assertEqual(_directives(TIMER, "Persistent"), [])
 
     def test_probe_service_path_has_no_python_tooling(self):
@@ -351,7 +372,28 @@ class RerankUnitTests(unittest.TestCase):
         self.assertIn("incident_handler.sh", _directives(INCIDENT_SERVICE, "ExecStart")[0])
         self.assertEqual(_directives(INCIDENT_SERVICE, "OnFailure"), [])
         self.assertIn("-/etc/report-mark/alert.env", _directives(INCIDENT_SERVICE, "EnvironmentFile"))
-        self.assertEqual(_directives(INCIDENT_TIMER, "OnUnitActiveSec"), ["2min"])
+
+    def test_timers_fire_on_wall_clock_only(self):
+        """相位不得取決於 timer 何時被啟用：兩支都只用 OnCalendar，沒有相對於開機／啟用時間的觸發，也不加隨機延遲。"""
+        for timer in (TIMER, INCIDENT_TIMER):
+            with self.subTest(timer=timer.name):
+                self.assertEqual(len(_directives(timer, "OnCalendar")), 1)
+                for key in ("OnBootSec", "OnStartupSec", "OnActiveSec", "OnUnitActiveSec", "OnUnitInactiveSec",
+                            "RandomizedDelaySec", "Persistent"):
+                    self.assertEqual(_directives(timer, key), [], key)
+                self.assertEqual(_period_and_offset(timer)[0], 120)
+
+    def test_incident_never_fires_while_probe_may_still_run(self):
+        """事件處理觸發時探針一定已經跑完，否則它只讀得到「執行中」、觀測永遠不更新（監控失明、真的故障也不告警）。
+
+        探針最晚在名目時間後 AccuracySec 啟動、再 TimeoutStartSec 被 systemd 收掉；事件處理最早在自己的名目時間
+        觸發、最晚再 AccuracySec 啟動，啟動後要在下一輪探針開始前讀完狀態。"""
+        period, probe_at = _period_and_offset(TIMER)
+        _, incident_at = _period_and_offset(INCIDENT_TIMER)
+        probe_done_by = probe_at + _seconds(TIMER, "AccuracySec") + _seconds(SERVICE, "TimeoutStartSec")
+        self.assertGreaterEqual(incident_at - probe_done_by, 10, "事件處理離探針的最晚結束時間不到 10 秒")
+        incident_started_by = incident_at + _seconds(INCIDENT_TIMER, "AccuracySec")
+        self.assertGreaterEqual(probe_at + period - incident_started_by, 10, "事件處理離下一輪探針不到 10 秒")
 
     def test_not_applicable_is_not_a_hold(self):
         """exit 3＝停用遠端 rerank：照 handler 預設當健康，進行中的事件會結案，不會永遠提醒。"""

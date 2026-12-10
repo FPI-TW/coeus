@@ -2048,7 +2048,7 @@ sudo systemctl disable --now report-mark-beacon.timer
 
 ### 檢查什麼
 
-`scripts/check_rerank_health.sh` 每 2 分鐘跑一次，只用 curl／coreutils。設定讀 repo 根的 `.env`（web 用的同一份，逐行解析、
+`scripts/check_rerank_health.sh` 每 2 分鐘跑一次（偶數分鐘的 :00），只用 curl／coreutils。設定讀 repo 根的 `.env`（web 用的同一份，逐行解析、
 不 source）：`RERANK_REMOTE_URL`、`RERANK_REMOTE_API_KEY`、`RERANK_MODEL`（預設 `BAAI/bge-reranker-v2-m3`）。金鑰以 curl
 設定檔的形式經 stdin 送出，不進 argv、不進任何輸出。三步照順序，任一失敗就停：
 
@@ -2120,6 +2120,22 @@ sudo deploy/install_units.sh --user ubuntu --root /home/ubuntu/report-mark \
 sudo systemctl enable --now report-mark-rerank-health.timer report-mark-rerank-incident.timer
 sudo systemctl start report-mark-rerank-health.service; journalctl -u report-mark-rerank-health -n 2 --no-pager
 ```
+
+兩支 timer 的觸發時間釘在牆上時鐘（`OnCalendar`）：探針在偶數分鐘的 :00，事件處理在奇數分鐘的 :30。探針最晚在 :00 後
+70 秒結束（`AccuracySec=10s`＋`TimeoutStartSec=60`），所以事件處理每一輪讀到的都是剛跑完的那一筆，與兩支 timer 何時啟用、
+是否同時啟用、主機何時開機無關。兩者的間距由 `tests/test_check_rerank_health.py` 守住；改其中一支的時間、`AccuracySec` 或探針的
+`TimeoutStartSec` 要連另一支一起看。
+
+重新安裝（unit 檔有更新）時，`daemon-reload` 之後要重啟兩支 timer 才會換成新的排程——對已經在跑的 timer 再下一次
+`enable --now` 不會重新載入：
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl restart report-mark-rerank-health.timer report-mark-rerank-incident.timer
+systemctl list-timers 'report-mark-rerank-*' --no-pager   # NEXT：探針在偶數分鐘 :00、事件處理在奇數分鐘 :30
+```
+
+事件處理的 journal 連續幾輪都是 `current_probe=in_flight`，表示它觸發時探針還在跑——先用上面的 `list-timers` 對兩支的觸發時間。
 
 停用時先停事件再停探針（只留 P5 在跑會回報監控失明）：
 
