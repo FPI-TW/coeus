@@ -17,7 +17,8 @@ Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # EDGE_HEALTH_URL（對外網址，不寫進 repo）與 REPORT_MARK_ROOT 都在這裡。
 EnvironmentFile=-/etc/default/report-mark-sync
 ExecStart=/usr/bin/bash -c 'exec /usr/bin/bash "${REPORT_MARK_ROOT:?set REPORT_MARK_ROOT in /etc/default/report-mark-sync}/scripts/check_edge_health.sh"'
-# 退出碼 3＝對外失敗但本機 origin 也不健康，由 web 元件負責，**不是邊緣故障**。
+# 退出碼 3＝對外失敗但本機 origin 也不健康（由 web 元件負責），或主機開機未滿 EDGE_BOOT_GRACE 秒
+# （預設 300）時的探測失敗，**不是邊緣故障**。
 SuccessExitStatus=3
 # 最壞情況＝3 次 × 10 秒逾時 ＋ 2 次 × 15 秒等待 ＋ origin 歸因 5 秒＝65 秒；
 # 取 90 秒，且嚴格小於 timer 的 120 秒間隔（tests 釘死）。

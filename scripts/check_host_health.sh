@@ -24,8 +24,12 @@
 #                     核心沒開 PSI（/proc/pressure 不存在）時這兩項略過，不算故障。
 # 主機資源不設 critical：真的拖垮服務時，web／container 那兩組會先以 CRITICAL 開事件；這一組是預警。
 #
+# 開機寬限：主機開機未滿 HOST_BOOT_GRACE 秒（預設 120）時，**確認的越線或判不出來**（本來要回 9、4）改回 3。
+# timer 釘在牆上時鐘、不等開機，而剛開機那一兩分鐘服務一起暖機（web 載模型、容器啟動），記憶體與 I/O 的
+# 尖峰不代表主機撐不住。只吸收失敗：寬限內都在門檻內照常回 0。連續越線次數照記。設成 0 停用。
+#
 # 退出碼契約（與容器探針相同）：
-#   0 都在門檻內    3 確認期（hold）    4 判不出來（df／meminfo 讀不到，連續 2 輪才回）
+#   0 都在門檻內    3 確認期或開機寬限（hold）    4 判不出來（df／meminfo 讀不到，連續 2 輪才回）
 #   9 有項目確認越線（WARNING）
 set -u
 
@@ -41,6 +45,8 @@ HOST_PSI_MEMORY_FULL_MAX="${HOST_PSI_MEMORY_FULL_MAX:-10}"
 HOST_PSI_IO_FULL_MAX="${HOST_PSI_IO_FULL_MAX:-30}"
 HOST_PROC_ROOT="${HOST_PROC_ROOT:-/proc}"   # 測試用：指到假的 /proc 樹
 HOST_DF_TIMEOUT="${HOST_DF_TIMEOUT:-10}"    # df 卡在壞掉的掛載上時的上限
+HOST_BOOT_GRACE="${HOST_BOOT_GRACE:-120}"
+HEALTH_UPTIME_FILE="${HEALTH_UPTIME_FILE:-$HOST_PROC_ROOT/uptime}"
 STREAK_FILE="${HEALTH_STREAK_DIR:-$ROOT/data/.health-streaks}/host.state"
 
 EXIT_OK=0
@@ -52,6 +58,21 @@ emit() {
     # status disk mem psi_mem psi_io breached pending reason
     printf 'ts=%s component=host probe=proc status=%s disk_max_pct=%s mem_avail_pct=%s psi_memory_full_avg60=%s psi_io_full_avg60=%s breached=%s pending=%s reason=%s\n' \
         "$(date -Iseconds)" "$1" "$2" "$3" "$4" "$5" "${6:--}" "${7:--}" "$8"
+}
+
+# 開機寬限：主機開機未滿 HOST_BOOT_GRACE 秒回 0（在寬限內），其餘回 1。uptime 讀不到、不是數字，或寬限設成 0／
+# 非數字，一律當作不在寬限內——判不出來時寧可照常告警，不靜默。
+UPTIME_S=-
+in_boot_grace() {
+    local up=""
+    case "$HOST_BOOT_GRACE" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$HOST_BOOT_GRACE" -gt 0 ] || return 1
+    [ -r "$HEALTH_UPTIME_FILE" ] || return 1
+    read -r up _ < "$HEALTH_UPTIME_FILE" || true
+    up="${up%%.*}"
+    case "$up" in ''|*[!0-9]*) return 1 ;; esac
+    UPTIME_S="$up"
+    [ "$up" -lt "$HOST_BOOT_GRACE" ]
 }
 
 # 門檻寫錯是設定錯誤：判不出來（不進確認期，立刻讓人看到）
@@ -158,6 +179,11 @@ breached="$(_join "${confirmed[@]+"${confirmed[@]}"}")"
 pending="$(_join "${pend[@]+"${pend[@]}"}")"
 fields=("$disk_max" "$mem_avail_pct" "${psi_mem:--}" "${psi_io:--}")
 
+# 開機寬限：確認的越線、確認的判不出來都改成 hold（設定寫錯的 bad_knob 不在這裡，上面已經照常回 4）
+if { [ "${#confirmed[@]}" -gt 0 ] || { [ -n "$tooling" ] && _confirmed tooling tooling; }; } && in_boot_grace; then
+    emit boot_grace "${fields[@]}" "${breached:--}" "$pending" "${tooling:+${tooling}_}uptime_${UPTIME_S}s_lt_${HOST_BOOT_GRACE}s${note}"
+    exit "$EXIT_PENDING"
+fi
 # 判得出來的項目已經確認越線，就照實回報（即使另一項判不出來）
 if [ "${#confirmed[@]}" -gt 0 ]; then
     emit degraded "${fields[@]}" "$breached" "$pending" "host_threshold_breached${note}"

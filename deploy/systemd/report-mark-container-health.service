@@ -18,7 +18,8 @@ Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # REPORT_MARK_ROOT（與可選的 DOCKER_BIN、CONTAINER_HEALTH_TARGETS、HEALTH_CONFIRM_*）都在這裡。
 EnvironmentFile=-/etc/default/report-mark-sync
 ExecStart=/usr/bin/bash -c 'exec /usr/bin/bash "${REPORT_MARK_ROOT:?set REPORT_MARK_ROOT in /etc/default/report-mark-sync}/scripts/check_container_health.sh"'
-# 退出碼 3＝還在依 tier 去抖的確認期，**不是故障**（P5 那組把它當 hold）。
+# 退出碼 3＝還在依 tier 去抖的確認期，或主機開機未滿 CONTAINER_BOOT_GRACE 秒（預設 300）時確認的失敗，
+# **不是故障**（P5 那組把它當 hold）。
 SuccessExitStatus=3
 # 最壞情況＝docker CLI 偵測（docker.exe 經 WSL interop 約 1–3 秒）＋ 2 次 × docker inspect 上限 10 秒
 # ＋ 1 次 × 15 秒等待 ≈ 40 秒；取 90 秒，且嚴格小於 timer 的 120 秒間隔。

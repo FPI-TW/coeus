@@ -24,11 +24,14 @@
 #               **還沒 make up-clamav 的主機**會被判成 missing → 3 輪後 WARNING：暫不啟用時在
 #               /etc/default/report-mark-sync 設 CONTAINER_HEALTH_TARGETS（不含 clamav）覆寫下面的預設。
 #   判不出來    docker CLI 連不上 daemon（Docker Desktop 重啟中約 1–2 分鐘）連續 2 輪才回 4 → WARNING
+# 開機寬限：主機開機未滿 CONTAINER_BOOT_GRACE 秒（預設 300）時，**確認的失敗**（本來要回 1、4、9）改回 3。
+# timer 釘在牆上時鐘、不等開機，而重開機後 Docker Desktop 要一兩分鐘才起來、容器再陸續拉起。只吸收失敗：
+# 寬限內全部在跑照常回 0。連續失敗次數照記（那是事實），所以寬限一過仍在失敗的項目當輪就回報。設成 0 停用。
 # 還在確認期（有項目失敗但次數未到）回 3：P5 那組設 INCIDENT_HOLD_EXIT_CODES=3，**既不開也不關**——
 # 不會因為一次抖動吵人，也不會在確認期把進行中的事件誤判成已恢復。
 #
 # 退出碼契約：
-#   0 全部在跑    1 critical 容器確認故障（CRITICAL）    3 確認期（hold；unit 宣告 SuccessExitStatus=3）
+#   0 全部在跑    1 critical 容器確認故障（CRITICAL）    3 確認期或開機寬限（hold；unit 宣告 SuccessExitStatus=3）
 #   4 判不出來（WARNING）    9 只有 important／supporting 容器確認故障（WARNING）
 #
 # 刻意不用 Python／uv／.venv（理由同 P4：2026-08-18 的根因是 venv 損毀）。只用 docker CLI／coreutils。
@@ -45,6 +48,8 @@ CONTAINER_HEALTH_RETRIES="${CONTAINER_HEALTH_RETRIES:-2}"
 CONTAINER_HEALTH_RETRY_WAIT="${CONTAINER_HEALTH_RETRY_WAIT:-15}"
 # docker CLI 可能卡住（Docker Desktop 重啟中）：每次呼叫都有上限
 CONTAINER_HEALTH_TIMEOUT="${CONTAINER_HEALTH_TIMEOUT:-10}"
+CONTAINER_BOOT_GRACE="${CONTAINER_BOOT_GRACE:-300}"
+HEALTH_UPTIME_FILE="${HEALTH_UPTIME_FILE:-/proc/uptime}"   # 測試用：指到假的 uptime 檔
 STREAK_FILE="${HEALTH_STREAK_DIR:-$ROOT/data/.health-streaks}/container.state"
 
 EXIT_OK=0
@@ -71,6 +76,21 @@ _bounded() {
     else
         "$@"
     fi
+}
+
+# 開機寬限：主機開機未滿 CONTAINER_BOOT_GRACE 秒回 0（在寬限內），其餘回 1。uptime 讀不到、不是數字，或寬限設成 0／
+# 非數字，一律當作不在寬限內——判不出來時寧可照常告警，不靜默。
+UPTIME_S=-
+in_boot_grace() {
+    local up=""
+    case "$CONTAINER_BOOT_GRACE" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$CONTAINER_BOOT_GRACE" -gt 0 ] || return 1
+    [ -r "$HEALTH_UPTIME_FILE" ] || return 1
+    read -r up _ < "$HEALTH_UPTIME_FILE" || true
+    up="${up%%.*}"
+    case "$up" in ''|*[!0-9]*) return 1 ;; esac
+    UPTIME_S="$up"
+    [ "$up" -lt "$CONTAINER_BOOT_GRACE" ]
 }
 
 # ── 名單解析（寫錯是設定錯誤，立刻判不出來，不進確認期）──────────────────────
@@ -173,6 +193,10 @@ _confirmed() {  # key tier
 }
 
 if [ -n "$PROBE_TOOLING" ]; then
+    if _confirmed tooling tooling && in_boot_grace; then
+        emit boot_grace "$attempt" - "tooling:${STREAK_N[tooling]:-1}" "${PROBE_TOOLING}_uptime_${UPTIME_S}s_lt_${CONTAINER_BOOT_GRACE}s${note}"
+        exit "$EXIT_PENDING"
+    fi
     if _confirmed tooling tooling; then
         emit tooling "$attempt" - - "${PROBE_TOOLING}${note}"
         echo "check_container_health: docker inspect 沒有回應任何容器（$PROBE_TOOLING，連續 ${STREAK_N[tooling]:-1} 輪）；Docker Desktop 是否在跑？" >&2
@@ -196,6 +220,10 @@ down="$(_join "${crit[@]+"${crit[@]}"}" "${other[@]+"${other[@]}"}")"
 down="${down#,}"; down="${down%,}"
 pending="$(_join "${pend[@]+"${pend[@]}"}")"
 
+if [ $(( ${#crit[@]} + ${#other[@]} )) -gt 0 ] && in_boot_grace; then
+    emit boot_grace "$attempt" "$down" "$pending" "uptime_${UPTIME_S}s_lt_${CONTAINER_BOOT_GRACE}s${note}"
+    exit "$EXIT_PENDING"
+fi
 if [ "${#crit[@]}" -gt 0 ]; then
     emit down "$attempt" "$down" "$pending" "critical_container_down${note}"
     echo "check_container_health: critical 容器沒在跑：$down（docker ps -a；PostgreSQL 見 make setup，邊緣見 make edge-reload）" >&2

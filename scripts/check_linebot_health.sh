@@ -35,16 +35,37 @@ HEALTH_URL="${LINEBOT_HEALTH_URL:-http://127.0.0.1:8000/health}"
 HEALTH_TIMEOUT="${LINEBOT_HEALTH_TIMEOUT:-5}"
 HEALTH_RETRIES="${LINEBOT_HEALTH_RETRIES:-3}"
 HEALTH_RETRY_WAIT="${LINEBOT_HEALTH_RETRY_WAIT:-15}"
+# 開機寬限（秒）：主機開機後這段時間內**探測失敗**一律回 3（hold），不開事件。timer 釘在牆上時鐘、不等開機，
+# 而 Windows 側的看門狗要一點時間才把 bot 拉起來，NAS 也可能還沒掛上。只吸收失敗：寬限內回 200 照常回 0。
+# 設成 0 停用。
+LINEBOT_BOOT_GRACE="${LINEBOT_BOOT_GRACE:-300}"
+HEALTH_UPTIME_FILE="${HEALTH_UPTIME_FILE:-/proc/uptime}"   # 測試用：指到假的 uptime 檔
 
-# 退出碼契約（P5 依此分級；1/2/4 皆視為故障）
+# 退出碼契約（P5 依此分級；1/2/4 皆視為故障，3 是 hold——LineBot 那組設 INCIDENT_HOLD_EXIT_CODES=3）
 EXIT_OK=0        # 健康：連得上且 200
 EXIT_DOWN=1      # 連不上／逾時／非預期狀態碼 ＝ bot 沒在跑
 EXIT_DEGRADED=2  # 連得上但回 503 ＝ 行程活著，但存不了檔（NAS 寫不進去或 staging 積壓）
+EXIT_BOOT_GRACE=3  # 探測失敗（原本會回 1 或 2），但主機開機未滿 LINEBOT_BOOT_GRACE 秒：不開也不關
 EXIT_TOOLING=4   # 探針自己不能執行
 
 emit() {
     printf 'ts=%s component=linebot probe=local_http status=%s http_code=%s latency_ms=%s attempts=%s reason=%s\n' \
         "$(date -Iseconds)" "$1" "$2" "$3" "$4" "$5"
+}
+
+# 開機寬限：主機開機未滿 LINEBOT_BOOT_GRACE 秒回 0（在寬限內），其餘回 1。uptime 讀不到、不是數字，或寬限設成 0／
+# 非數字，一律當作不在寬限內——判不出來時寧可照常告警，不靜默。
+UPTIME_S=-
+in_boot_grace() {
+    local up=""
+    case "$LINEBOT_BOOT_GRACE" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$LINEBOT_BOOT_GRACE" -gt 0 ] || return 1
+    [ -r "$HEALTH_UPTIME_FILE" ] || return 1
+    read -r up _ < "$HEALTH_UPTIME_FILE" || true
+    up="${up%%.*}"
+    case "$up" in ''|*[!0-9]*) return 1 ;; esac
+    UPTIME_S="$up"
+    [ "$up" -lt "$LINEBOT_BOOT_GRACE" ]
 }
 
 command -v curl >/dev/null 2>&1 || {
@@ -80,6 +101,10 @@ while [ "$attempt" -lt "$HEALTH_RETRIES" ]; do
         503)
             # 行程活著但存不了檔。**這一類要與「沒在跑」分開**：處置完全不同
             # （前者去看 NAS 掛載與權限，後者去看看門狗與工作排程器）。
+            if in_boot_grace; then
+                emit boot_grace "$code" "$elapsed_ms" "$attempt" "uptime_${UPTIME_S}s_lt_${LINEBOT_BOOT_GRACE}s"
+                exit "$EXIT_BOOT_GRACE"
+            fi
             detail="$(printf '%s' "$body" | head -n-1 | tr -d '\n' | cut -c1-200)"
             emit degraded "$code" "$elapsed_ms" "$attempt" cannot_save
             echo "check_linebot_health: bot 活著但存不了檔 → $detail" >&2
@@ -88,6 +113,11 @@ while [ "$attempt" -lt "$HEALTH_RETRIES" ]; do
     esac
     [ "$attempt" -lt "$HEALTH_RETRIES" ] && sleep "$HEALTH_RETRY_WAIT"
 done
+
+if in_boot_grace; then
+    emit boot_grace "$code" "$elapsed_ms" "$attempt" "uptime_${UPTIME_S}s_lt_${LINEBOT_BOOT_GRACE}s"
+    exit "$EXIT_BOOT_GRACE"
+fi
 
 if [ "$code" = "000" ]; then
     reason="connect_failed_curl_rc_${curl_rc}"

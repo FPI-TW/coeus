@@ -26,9 +26,10 @@ EnvironmentFile=-/etc/default/report-mark-sync
 # 顯式 `bash <script>`，不依賴 repo 內的執行位元（/mnt/c 的 drvfs 一律回報 777，
 # 從未記錄過 exec bit）。
 ExecStart=/usr/bin/bash -c 'exec /usr/bin/bash "${REPORT_MARK_ROOT:?set REPORT_MARK_ROOT in /etc/default/report-mark-sync}/scripts/check_linebot_health.sh"'
-# **刻意沒有 SuccessExitStatus。** 與 web 探針不同，這裡沒有「剛啟動的寬限期」
-# 那一類非故障退出碼：1（沒在跑）與 2（活著但存不了檔）都是真故障，只是處置
-# 不同——前者查工作排程器與 watchdog.log，後者查 NAS 掛載與權限。
+# 退出碼 3＝主機開機未滿 LINEBOT_BOOT_GRACE 秒（預設 300）時的探測失敗，**不是故障**（P5 那組把它當 hold）。
+# 1（沒在跑）與 2（活著但存不了檔）都是真故障，只是處置不同——前者查工作排程器與 watchdog.log，
+# 後者查 NAS 掛載與權限。
+SuccessExitStatus=3
 # 最壞情況＝3 次探測 × 5 秒逾時 ＋ 2 次 × 15 秒等待 ＝ 45 秒。取 90 秒＝2 倍餘裕，
 # 且**必須嚴格小於 timer 的 120 秒間隔**（取 120 會讓逾時的那一輪撞上下次觸發）。
 TimeoutStartSec=90
