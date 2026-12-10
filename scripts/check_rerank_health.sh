@@ -42,7 +42,7 @@ EXIT_NOT_APPLICABLE=3
 EXIT_TOOLING=4
 
 # 所有失敗訊息共用的一句：出事時該知道的現況與處置。
-FALLBACK_NOTE="rerank 已自動退回本機 CPU、候選數 16；處置：在辦公室主機跑 scripts/recreate_rerank_pod.py 重建 Pod（見 docs/production_resilience.md「遠端 rerank 探針」）"
+FALLBACK_NOTE="rerank 已自動退回本機 CPU、候選數 16；處置：在辦公室主機跑 scripts/rerank_pod.py on --yes（Pod 停著就啟動、不見就新建；見 docs/production_resilience.md「遠端 rerank 探針」）"
 
 # repo 根由腳本自身位置推導（與 incident_handler.sh 同慣用語）
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)

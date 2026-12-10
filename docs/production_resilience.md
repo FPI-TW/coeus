@@ -2087,7 +2087,7 @@ sudo systemctl disable --now report-mark-beacon.timer
 FIRING 與 REMINDER 的文字後面帶 unit 以 `INCIDENT_FAILURE_HINT` 設的提示，例如：
 
 ```
-[report-mark][CRITICAL] FIRING rerank: 探針回報失敗（exit=1 result=exit-code）。遠端 rerank 的 Pod 不能用，問答已自動退回本機 CPU、候選數 16；處置：在辦公室主機跑 scripts/recreate_rerank_pod.py 重建 Pod
+[report-mark][CRITICAL] FIRING rerank: 探針回報失敗（exit=1 result=exit-code）。遠端 rerank 的 Pod 不能用，問答已自動退回本機 CPU、候選數 16；處置：在辦公室主機跑 scripts/rerank_pod.py on --yes（Pod 停著就啟動、不見就新建）
 ```
 
 `exit=1` 是 Pod 連不上或 `/health` 不是 200，`exit=2` 是 Pod 有回應但不能用；是哪一步、哪個 `reason`：
@@ -2113,7 +2113,7 @@ uv run python scripts/rerank_pod.py on --yes    # 展示還要用：Pod 不見�
 uv run python scripts/rerank_pod.py off --yes   # 展示結束或不用了：兩台清空網址並重啟 web，再停 Pod
 ```
 
-通知文字裡的 `scripts/recreate_rerank_pod.py` 是只重建一台 Pod 的單步版本；兩台一起接回去用 `rerank_pod.py on`
+通知文字裡的處置就是第二行；`scripts/recreate_rerank_pod.py` 是只重建一台 Pod、只接單一環境的單步版本
 （細節見 `docs/CONTAINER_DEPLOYMENT.md`「遠端 GPU rerank（TEI）」）。
 <!-- export-omit:end -->
 

@@ -311,12 +311,12 @@ class ProbeExitCodeTests(unittest.TestCase):
         self.assert_no_key(p)
 
     def test_failure_message_says_fallback_and_remedy(self):
-        """失敗時 stderr 那一行要讓人知道現況與處置：已退回本機 CPU、候選數 16，跑重建腳本。"""
+        """失敗時 stderr 那一行要讓人知道現況與處置：已退回本機 CPU、候選數 16，跑一鍵開啟指令。"""
         with _FakeTei(health_status=503) as tei:
             p = run_probe(dotenv(tei.url))
         lines = p.stderr.strip().splitlines()
         self.assertEqual(len(lines), 1)
-        for word in ("本機 CPU", "候選數 16", "scripts/recreate_rerank_pod.py"):
+        for word in ("本機 CPU", "候選數 16", "scripts/rerank_pod.py on --yes"):
             self.assertIn(word, lines[0])
 
     def test_stdout_is_one_line_with_required_fields(self):
@@ -402,7 +402,7 @@ class RerankUnitTests(unittest.TestCase):
     def test_notification_hint_says_fallback_and_remedy(self):
         """Slack 的 FIRING／REMINDER 要帶現況與處置（handler 的 INCIDENT_FAILURE_HINT），不含 systemd 會展開的 %。"""
         hint = _environment(INCIDENT_SERVICE)["INCIDENT_FAILURE_HINT"]
-        for word in ("本機 CPU", "候選數 16", "scripts/recreate_rerank_pod.py"):
+        for word in ("本機 CPU", "候選數 16", "scripts/rerank_pod.py on --yes"):
             self.assertIn(word, hint)
         for ch in ('%', '"', "\\", "$"):
             self.assertNotIn(ch, hint)
