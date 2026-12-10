@@ -58,12 +58,14 @@ LINE 的 webhook 走既有對外網域的 `/linebot/callback`（網域見 `docs/
 | 0 | 連得上且 200 | — |
 | 1 | 連不上／逾時／非預期狀態碼＝bot 沒在跑 | 工作排程器與 `watchdog.log` |
 | 2 | 回 503＝行程活著但存不了檔（NAS 寫不進去或 staging 積壓） | NAS 掛載與權限 |
+| 3 | 探測失敗（本來要回 1 或 2），但主機開機未滿 `LINEBOT_BOOT_GRACE` 秒（預設 300）＝bot 多半還沒被看門狗拉起來 | 不是故障；P5 hold（不開也不關），寬限過後仍失敗就照常回 1 或 2 |
 | 4 | 探針自己不能執行（缺 curl） | unit 的 `PATH` |
 
 - 單次執行內重試 3 次、間隔 15 秒（`LINEBOT_HEALTH_RETRIES`、`LINEBOT_HEALTH_RETRY_WAIT`），吸收看門狗重啟 bot 的空窗；網址與逾時是 `LINEBOT_HEALTH_URL`（預設 `http://127.0.0.1:8000/health`）、`LINEBOT_HEALTH_TIMEOUT`（5 秒）。WSL 是 mirrored 網路、與 Windows 共用 localhost，所以從 WSL 打得到。
 - 沒有 unit 狀態那一層：bot 在 Windows 側，WSL 沒有對應的 systemd unit，判定完全靠 HTTP。
 - P5 的狀態目錄是 `data/.incidents-linebot/`，**必須與 web 那組分開**：`handler.lock` 與 `probe_observation.state` 是固定檔名，共用目錄會互相覆寫觀測快取。
-- 探針 `OnBootSec=5min`（等 Windows 側的看門狗把 bot 拉起來），P5 是 6 分鐘、`INCIDENT_BOOTSTRAP_SECONDS=480`。
+- 探針與 P5 的 timer 都是 `OnCalendar` 固定相位：探針在偶數分鐘的 :12，P5 在奇數分鐘的 :57（探針觸發後 105 秒；探針最晚 91 秒內結束）。相位不隨 timer 何時啟用或重啟而變。
+- 開機後等 Windows 側看門狗把 bot 拉起來的空窗由探針的開機寬限吸收（上表的 3，journal 的 `status=boot_grace`）。P5 設 `INCIDENT_HOLD_EXIT_CODES=3`：寬限那一輪不開也不關，進行中的事件不會在開機後被誤關；`INCIDENT_BOOTSTRAP_SECONDS=480`。
 - 通知與 web 那組共用 `/etc/report-mark/alert.env` 的 webhook；落點、設定與投遞驗證見 `docs/production_resilience.md`「通知投遞與 secret 落點」。
 - 兩個 unit 列在辦公室主機的 ops catalog（`deploy/ops/services.prod.toml` 的 `linebot-health`、`linebot-incident` 與外部依賴 `linebot`），管理後台看得到。
 

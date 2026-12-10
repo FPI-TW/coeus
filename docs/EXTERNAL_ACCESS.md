@@ -144,10 +144,12 @@ web 服務（`report-mark-web.service`）要在執行、本機 `/healthz` 回 20
 |---|---|---|
 | 0 | 對外 200 | 無 |
 | 1 | 對外拿到非 200（502／530…），本機 origin 健康＝壞在 nginx 或隧道 | CRITICAL |
-| 3 | 對外失敗，但本機 origin 也不健康＝web 自己壞了 | **hold**：不開也不關（由 web 元件負責，避免重複通知；進行中的 edge 事件維持 FIRING、照常提醒，對外回 200 才 RESOLVED） |
+| 3 | 對外失敗，但本機 origin 也不健康＝web 自己壞了；或對外失敗時主機開機未滿 `EDGE_BOOT_GRACE` 秒（預設 300，journal 的 `status=boot_grace`） | **hold**：不開也不關（origin 壞由 web 元件負責，避免重複通知；開機寬限內判不出來；進行中的 edge 事件維持 FIRING、照常提醒，對外回 200 才 RESOLVED） |
 | 4 | 沒有 HTTP 回應（本機網路／DNS）、未設 `EDGE_HEALTH_URL`、缺 curl＝判不出來 | WARNING |
 
-3 的 hold 來自 edge incident unit 的 `INCIDENT_HOLD_EXIT_CODES=3`。handler 預設把 3 當健康（web 探針的 3 是啟動寬限），沒有這個旋鈕時，web 重啟那一輪會把進行中的 edge 事件以 RESOLVED 關掉，送出不實的「已恢復」。
+3 的 hold 來自 edge incident unit 的 `INCIDENT_HOLD_EXIT_CODES=3`。handler 預設把 3 當健康（web 探針的 3 是啟動寬限），沒有這個旋鈕時，web 重啟或主機剛開機那一輪會把進行中的 edge 事件以 RESOLVED 關掉，送出不實的「已恢復」。開機寬限排在失敗歸因之前：寬限內對外失敗一律回 3，不再打 origin；缺 curl、沒設 `EDGE_HEALTH_URL` 照常回 4。
+
+探針與事件處理的 timer 都是 `OnCalendar` 固定相位：探針在偶數分鐘的 :09，事件處理在奇數分鐘的 :54（探針觸發後 105 秒；探針最晚 91 秒內結束），相位不隨 timer 何時啟用或重啟而變。
 
 ### P5 報 `edge`／`edge_monitor` 時看哪裡
 

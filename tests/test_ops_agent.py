@@ -808,9 +808,9 @@ class SummaryTests(unittest.TestCase):
                 self.assertIsNone(backends.parse_span(value))
 
     def test_timer_next_elapse_falls_back_to_monotonic(self):
-        """只有 OnBootSec／OnUnitActiveSec 的 timer（每 2 分鐘的探針）沒有 realtime 的下次觸發。
+        """只有 OnBootSec／OnUnitActiveSec 的 timer（例如 load-observations）沒有 realtime 的下次觸發，
 
-        2026-10-22：後台「來源主機」的 linebot-health 等 13 支探針因此一律顯示「下次 —」。
+        下次觸發要從 monotonic 換算，否則後台顯示「下次 —」。成對的探針與事件處理是 OnCalendar，走 realtime。
         """
         clock = lambda: (1_791_000_000.0, 1_000.0)  # noqa: E731 — 現在、開機後 1000 秒
         mono_only = {"NextElapseUSecRealtime": "", "NextElapseUSecMonotonic": "18min 20s"}

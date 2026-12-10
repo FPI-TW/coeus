@@ -157,7 +157,8 @@ def _clock() -> tuple[float, float]:
 def timer_state(unit: str, props: dict[str, str], clock=_clock) -> dict:
     """`next_elapse_at` 取 realtime 與 monotonic 兩種觸發裡較早的那個。
 
-    只有 `OnBootSec`／`OnUnitActiveSec` 的 timer（例如每 2 分鐘的探針）沒有 NextElapseUSecRealtime，
+    只有 `OnBootSec`／`OnUnitActiveSec` 的 timer（例如 load-observations；成對的探針與事件處理都是 `OnCalendar`、
+    有 realtime 的下次觸發）沒有 NextElapseUSecRealtime，
     下次觸發只以 CLOCK_MONOTONIC（開機後經過的時間）表示；換算成實際時間＝現在 −（開機後經過）＋ 那個值。
     代理與 systemd 在同一台主機、同一個 CLOCK_MONOTONIC，換算誤差只有兩次讀時鐘之間的幾毫秒。
     """
