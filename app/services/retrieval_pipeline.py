@@ -10,7 +10,7 @@ import os
 import sys
 import time
 
-from app.services.answer import Source, build_context, selection_order
+from app.services.answer import Source, build_context, resolve_max_per_source, selection_order
 from app.services.db import SessionFactory
 from app.services.embed import embed_query_cached
 from app.services.rerank import candidate_limit, rerank_scored, track_backend
@@ -101,7 +101,9 @@ def rerank_backend_label(stats: dict) -> str:
     return backend if stats.get("rerank_applied") and backend in ("remote", "local") else "none"
 
 
-def rerank_head_first(scored, *, top_m, max_passages, now=None, relative_window_days=None):
+def rerank_head_first(
+    scored, *, top_m, max_passages, now=None, relative_window_days=None, max_per_source=None,
+):
     """把「選篇政策會接納的研報」的 chunk 排到最前面，回 (scored, head 筆數)；head＝其中融合序前 top_m 個。
 
     rerank 只重排前 top_m 個 chunk（問答 16）。舊做法直接取融合序的前 top_m 個，2026-11-10 在固定
@@ -116,18 +118,43 @@ def rerank_head_first(scored, *, top_m, max_passages, now=None, relative_window_
     其餘 chunk 相對序不變，報告內段落順序與代表 chunk 也不變，所以不帶 rerank_scores 時
     build_context 的結果與原 scored 逐字相同。
 
+    每來源上限（max_per_source，None＝ASK_MAX_REPORTS_PER_SOURCE，與同一題的 build_context 相同）生效時，
+    head 先取各來源額內研報的 chunk：額內＝選篇政策在同一個上限下、照它自己的排序會先選的那幾篇
+    （`selection_order` 回傳序裡每個來源的前 N 篇；source=None 不受限）。不這樣做的話 head 會被出刊量最大的
+    來源佔滿，其他來源進了脈絡卻沒被重排。額內的 chunk 不足 top_m 時，用其餘被接納研報的 chunk 照融合序補滿；
+    head 內部仍是融合序。0＝不限，head 與加入這個參數前相同。
+
     不需要挪動時回傳輸入的同一個 list 物件；任何例外＝回 (原 scored, min(top_m, len))，即舊行為
     （fail-open）。
     """
     try:
-        admitted = set(selection_order(
+        cap = resolve_max_per_source(max_per_source)
+        order = selection_order(
             scored, max_reports=len(scored), max_passages=max_passages, max_chars=sys.maxsize, now=now,
-            relative_window_days=relative_window_days,
-        ))
-        head_idx = [
+            relative_window_days=relative_window_days, max_per_source=cap,
+        )
+        admitted = set(order)
+        cand_idx = [
             i for i, (_t, _f, row) in enumerate(scored)
             if row.report_id in admitted and clean_text(row.content)
-        ][:top_m]
+        ]
+        if cap > 0:
+            source_of = {row.report_id: row.source for (_t, _f, row) in scored}
+            used: dict = {}
+            within: set = set()
+            for rid in order:
+                src = source_of.get(rid)
+                if src is not None:
+                    if used.get(src, 0) >= cap:
+                        continue
+                    used[src] = used.get(src, 0) + 1
+                within.add(rid)
+            first = [i for i in cand_idx if scored[i][2].report_id in within][:top_m]
+            taken_first = set(first)
+            fill = [i for i in cand_idx if i not in taken_first][:max(0, top_m - len(first))]
+            head_idx = sorted(first + fill)
+        else:
+            head_idx = cand_idx[:top_m]
         if head_idx == list(range(len(head_idx))):
             return scored, len(head_idx)  # 已在最前面：回同一物件（逾時降級時 build_context 收到原 scored）
         taken = set(head_idx)
