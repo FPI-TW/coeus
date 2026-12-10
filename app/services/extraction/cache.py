@@ -11,12 +11,15 @@
 `stock_code`／`company_name`／`source`／`report_date`／`report_type`／`file_name`／`file_path`），
 讀取端不必分新舊；另加 E1a 的抽取欄位：
 
-    extractor, extraction_version, page_count, pages_failed, quality, blocks
+    extractor, extraction_version, page_count, pages_failed, quality, blocks, figures
 
 `blocks` 是 `[[type, page_no, start, end], …]`——序列化文字裡每個 Block 的字元區間，
 **只在 pdfplumber 路徑有值**；舊紀錄轉檔後為空、`extractor` 記 `pypdf`、
 `extraction_version` 記 `pypdf-legacy`（誠實：當年的 pypdf 版本沒記；
 `scripts/ingest_all.py` 對缺欄位的紀錄也補這個值）。
+
+`figures` 是 `[[page_no, 文字], …]`——版面層的圖表區塊（§13），不在 `text` 裡、只供切塊；
+沒有這個鍵的舊紀錄視為空。
 
 ## 寫入是原子的
 
@@ -70,6 +73,7 @@ def record_from_result(res: Any, path: Path, meta: Any, source: str | None) -> d
         "pages_failed": list(res.pages_failed),
         "quality": dict(res.quality or {}),
         "blocks": [list(b) for b in res.blocks],
+        "figures": [list(f) for f in getattr(res, "figures", ())],
     }
 
 

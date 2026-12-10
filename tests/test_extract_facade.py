@@ -103,6 +103,26 @@ class PdfplumberPathTests(_Case):
         self.assertIn("quality_score", res.quality)
         self.assertNotIn("fallback_from", res.quality)
 
+    def test_figure_blocks_ride_beside_the_text_never_inside_it(self):
+        """圖表區塊（§13）走 `figures`，不進 `text`／`blocks`：全文與沒有圖表區塊時逐字相同。"""
+        from app.services.extraction import layout
+        from app.services.extraction.model import Block, Document, Page
+
+        plain = layout.extract_document(self.pdf)
+        fig = Block(type="figure", page_no=1, order=0, bbox=(0, 0, 10, 10), text="【圖表】圖1：營收\n1Q24：123")
+        pages = tuple(
+            Page(p.page_no, p.width, p.height, p.blocks, figures=(fig,) if p.page_no == 1 else ()) for p in plain.pages
+        )
+        with_fig = Document(plain.extractor, plain.extraction_version, pages, meta=plain.meta)
+        base = ex.extract_text(self.pdf, extractor="pdfplumber")
+        with mock.patch("app.services.extraction.layout.extract_document", return_value=with_fig):
+            res = ex.extract_text(self.pdf, extractor="pdfplumber")
+        self.assertEqual(res.figures, ((1, fig.text),))
+        self.assertEqual((res.text, res.blocks), (base.text, base.blocks))
+        self.assertNotIn("【圖表】", res.text)
+        self.assertEqual(base.figures, ())
+        self.assertEqual(ex.extract_text(self.pdf).figures, (), "pypdf 路徑沒有圖表區塊")
+
     def test_table_block_is_indexed_and_serialised_with_pipes(self):
         res = ex.extract_text(self.pdf, extractor="pdfplumber")
         tables = [b for b in res.blocks if b[0] == "table"]

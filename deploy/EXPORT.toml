@@ -182,6 +182,7 @@ include = [
   "tests/test_extract_signals_sql.py",
   "tests/test_extract_takeaways_sql.py",
   "tests/test_extraction_cache.py",
+  "tests/test_extraction_figures.py",
   "tests/test_extraction_layout.py",
   "tests/test_extraction_layout_v4.py",
   "tests/test_extraction_log.py",
