@@ -135,7 +135,7 @@ describe('askReducer M3', () => {
     // ——使用者看到的是「按了重新生成，原本的答案被吃掉了」。
     let s = seeded()
     s = askReducer(s, { type: 'ask-event', id: 't1', event: { event: 'done', data: { conversation_id: 'c', qa_id: 'qa1' } } })
-    s = askReducer(s, { type: 'regenerate-start', id: 't1' })
+    s = askReducer(s, { type: 'regenerate-start', id: 't1', startedAt: 5000 })
     expect(s.turns[0].answer).toBe('')
     expect(s.turns[0].versionCount).toBe(2)
     s = askReducer(s, { type: 'ask-event', id: 't1', event: { event: 'error', data: { detail: '問答排隊人數已滿' } } })
@@ -151,7 +151,7 @@ describe('askReducer M3', () => {
   it('重生零 token 就斷線（ask-end）→ 同樣回滾快照', () => {
     let s = seeded()
     s = askReducer(s, { type: 'ask-event', id: 't1', event: { event: 'done', data: { conversation_id: 'c', qa_id: 'qa1' } } })
-    s = askReducer(s, { type: 'regenerate-start', id: 't1' })
+    s = askReducer(s, { type: 'regenerate-start', id: 't1', startedAt: 5000 })
     s = askReducer(s, { type: 'ask-end', id: 't1' })
     const t = s.turns[0]
     expect(t.phase).toBe('error')
@@ -162,7 +162,7 @@ describe('askReducer M3', () => {
   it('重生已串出部分文字才失敗 → 不回滾（部分答案保留渲染）', () => {
     let s = seeded()
     s = askReducer(s, { type: 'ask-event', id: 't1', event: { event: 'done', data: { conversation_id: 'c', qa_id: 'qa1' } } })
-    s = askReducer(s, { type: 'regenerate-start', id: 't1' })
+    s = askReducer(s, { type: 'regenerate-start', id: 't1', startedAt: 5000 })
     s = askReducer(s, { type: 'ask-event', id: 't1', event: { event: 'token', data: '重生到一半' } })
     s = askReducer(s, { type: 'ask-end', id: 't1' })
     const t = s.turns[0]
@@ -175,7 +175,7 @@ describe('askReducer M3', () => {
   it('regenerate-start 的快照記下 stopped 旗標（停止輪重生後，舊版在 pager 標得出「已停止」）', () => {
     let s = seeded()
     s = askReducer(s, { type: 'ask-stop', id: 't1', qaId: 'qa-stop' })
-    s = askReducer(s, { type: 'regenerate-start', id: 't1' })
+    s = askReducer(s, { type: 'regenerate-start', id: 't1', startedAt: 5000 })
     expect(s.turns[0].priorVersions[0].stopped).toBe(true)
   })
 
@@ -221,19 +221,21 @@ describe('askReducer M3', () => {
   it('regenerate-start snapshots prior version and resets live', () => {
     let s = seeded()
     s = askReducer(s, { type: 'ask-event', id: 't1', event: { event: 'done', data: { conversation_id: 'c', qa_id: 'qa1' } } })
-    s = askReducer(s, { type: 'regenerate-start', id: 't1' })
+    s = askReducer(s, { type: 'regenerate-start', id: 't1', startedAt: 5000 })
     const t = s.turns[0]
     expect(t.priorVersions.length).toBe(1)
     expect(t.priorVersions[0].answer).toBe('答案')
     expect(t.answer).toBe('')
     expect(t.phase).toBe('thinking')
     expect(t.versionIndex).toBe(1)
+    // 計時起點換成這一次重生的開始時間（seeded 的是 1000）
+    expect(t.startedAt).toBe(5000)
   })
 
   it('set-version switches displayed index', () => {
     let s = seeded()
     s = askReducer(s, { type: 'ask-event', id: 't1', event: { event: 'done', data: { conversation_id: 'c', qa_id: 'qa1' } } })
-    s = askReducer(s, { type: 'regenerate-start', id: 't1' })
+    s = askReducer(s, { type: 'regenerate-start', id: 't1', startedAt: 5000 })
     s = askReducer(s, { type: 'set-version', id: 't1', index: 0 })
     expect(s.turns[0].versionIndex).toBe(0)
   })
@@ -248,10 +250,11 @@ describe('askReducer M3', () => {
   it('submit-edit resets turn to new question thinking state', () => {
     let s = seeded()
     s = askReducer(s, { type: 'ask-event', id: 't1', event: { event: 'done', data: { conversation_id: 'c', qa_id: 'qa1' } } })
-    s = askReducer(s, { type: 'submit-edit', id: 't1', question: '新問題' })
+    s = askReducer(s, { type: 'submit-edit', id: 't1', question: '新問題', startedAt: 7000 })
     expect(s.turns[0].question).toBe('新問題')
     expect(s.turns[0].phase).toBe('thinking')
     expect(s.turns[0].answer).toBe('')
+    expect(s.turns[0].startedAt).toBe(7000)
   })
 
   it('turnFromHistory 重載多版本 turn：versionIndex 對齊最新版（避免 pager 標籤/內容錯位）', () => {
@@ -291,7 +294,7 @@ describe('askReducer M3', () => {
     // done 帶回伺服器 version_count=4 → versionIndex 應對齊 3（=versionCount-1），使 isLive 為真。
     let s = seeded()
     s = askReducer(s, { type: 'ask-event', id: 't1', event: { event: 'done', data: { conversation_id: 'c', qa_id: 'qa1' } } })
-    s = askReducer(s, { type: 'regenerate-start', id: 't1' })
+    s = askReducer(s, { type: 'regenerate-start', id: 't1', startedAt: 5000 })
     s = askReducer(s, { type: 'ask-event', id: 't1', event: { event: 'done', data: { conversation_id: 'c', qa_id: 'qa2', version_count: 4 } } })
     expect(s.turns[0].versionCount).toBe(4)
     expect(s.turns[0].versionIndex).toBe(3)

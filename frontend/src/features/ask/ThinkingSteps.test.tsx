@@ -185,3 +185,41 @@ test('從寫答案才掛載（思考中是大球）：步驟清單一開始就�
   render(<ThinkingSteps turn={turn({ phase: 'streaming', stages: ['understanding', 'retrieved', 'generating'] })} referenced={0} />)
   expect(screen.getByRole('button')).toHaveAttribute('aria-expanded', 'false')
 })
+
+test('計時從這一輪的 startedAt 起算：重新掛載（重整後接回）不歸零', () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(100_000)
+  const live = turn({ phase: 'thinking', startedAt: 100_000 - 12_300 })
+  const first = render(<ThinkingSteps turn={live} referenced={0} />)
+  expect(screen.getByText('12.3 秒')).toBeInTheDocument()
+  first.unmount()
+  vi.setSystemTime(105_000)
+  render(<ThinkingSteps turn={live} referenced={0} />)
+  expect(screen.getByText('17.3 秒')).toBeInTheDocument()
+  act(() => { vi.advanceTimersByTime(1000) })
+  expect(screen.getByText('18.3 秒')).toBeInTheDocument()
+})
+
+test('startedAt 換成新的（重新生成）時計時從新的起點算', () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(100_000)
+  const { rerender } = render(<ThinkingSteps turn={turn({ phase: 'thinking', startedAt: 90_000 })} referenced={0} />)
+  expect(screen.getByText('10.0 秒')).toBeInTheDocument()
+  rerender(<ThinkingSteps turn={turn({ phase: 'thinking', startedAt: 100_000 })} referenced={0} />)
+  act(() => { vi.advanceTimersByTime(500) })
+  expect(screen.getByText('0.5 秒')).toBeInTheDocument()
+})
+
+test('startedAt 沒有意義（0）時從掛載當下起算，不會顯示出從 1970 年算起的秒數', () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(100_000)
+  render(<ThinkingSteps turn={turn({ phase: 'thinking', startedAt: 0 })} referenced={0} />)
+  act(() => { vi.advanceTimersByTime(2000) })
+  expect(screen.getByText('2.0 秒')).toBeInTheDocument()
+})
+
+test('歷史載入的輪次（startedAt 0、已完成）不顯示進行中計時', () => {
+  render(<ThinkingSteps turn={turn({ phase: 'done', thinkingMs: 4200, startedAt: 0 })} referenced={0} />)
+  expect(screen.queryByText(/^\d+\.\d 秒$/)).toBeNull()
+  expect(screen.getByText(/已思考 4 秒/)).toBeInTheDocument()
+})

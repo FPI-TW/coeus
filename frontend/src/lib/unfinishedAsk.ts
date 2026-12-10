@@ -27,14 +27,42 @@ export interface Unfinished {
   resume: boolean
   /** 新提問（不是重生、不是編輯）：接不回時只有它要補送停止——重生與編輯的停止版會蓋掉畫面退回的舊版。 */
   fresh: boolean
+  /** 這一輪開始生成的時間（epoch ms）：接回後思考計時從這裡接著走。沒有這個欄位的存檔讀出來是 undefined。 */
+  startedAt?: number
 }
 
+/** `at`＝這一份存下的時間（每次存都更新，只用來判斷過期），不是這一輪的開始時間。 */
 interface Saved extends Unfinished { at: number }
 
-export function saveUnfinished(body: StopBody, { resume = false, fresh = true }: { resume?: boolean; fresh?: boolean } = {}): void {
+function validStartedAt(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined
+}
+
+/** 已存的那一份若是同一個 request_id，回它的開始時間：同一輪存第二次（中斷時存、pagehide 再存）不改寫。 */
+function keptStartedAt(requestId: string | undefined): number | undefined {
+  if (!requestId) return undefined
   try {
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ body, resume, fresh, at: Date.now() } satisfies Saved))
+    const raw = sessionStorage.getItem(STORAGE_KEY)
+    if (raw === null) return undefined
+    const saved = JSON.parse(raw) as Saved
+    return saved?.body?.request_id === requestId ? validStartedAt(saved.startedAt) : undefined
+  } catch { return undefined }
+}
+
+export function saveUnfinished(
+  body: StopBody,
+  { resume = false, fresh = true, startedAt }: { resume?: boolean; fresh?: boolean; startedAt?: number } = {},
+): void {
+  try {
+    const now = Date.now()
+    const started = keptStartedAt(body.request_id) ?? validStartedAt(startedAt) ?? now
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ body, resume, fresh, startedAt: started, at: now } satisfies Saved))
   } catch { /* 存不了就接不回，見檔頭 */ }
+}
+
+function toUnfinished(saved: Saved): Unfinished {
+  const startedAt = validStartedAt(saved.startedAt)
+  return { body: saved.body, resume: saved.resume === true, fresh: saved.fresh !== false, ...(startedAt ? { startedAt } : {}) }
 }
 
 /**
@@ -64,13 +92,13 @@ function take(pred: (saved: Saved) => boolean): Unfinished | null {
   const saved = read()
   if (!saved || !pred(saved)) return null
   try { sessionStorage.removeItem(STORAGE_KEY) } catch { /* 下次再讀到，最多多處理一次 */ }
-  return { body: saved.body, resume: saved.resume === true, fresh: saved.fresh !== false }
+  return toUnfinished(saved)
 }
 
 /** 留下的那一份是不是「要接回的新對話第一題」（沒有 conversation_id 的頁面掛載時只有它要處理）。 */
 export function peekUnfinished(): Unfinished | null {
   const saved = read()
-  return saved ? { body: saved.body, resume: saved.resume === true, fresh: saved.fresh !== false } : null
+  return saved ? toUnfinished(saved) : null
 }
 
 /** 取走要接回的那一份。`conversationId` 給了就只取那一串的（undefined＝不限）。 */

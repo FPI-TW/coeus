@@ -106,6 +106,11 @@ export function useAskController(): UseAskController {
     }
   }, [])
 
+  // 畫面上那一輪的開始時間，跟接回資訊一起留下：重整後接回時思考計時從這裡接著走。
+  const startedAtOf = useCallback((turnId: string): number | undefined => (
+    stateRef.current.turns.find(x => x.id === turnId)?.startedAt
+  ), [])
+
   // 沒跑完的那一輪落庫（/api/ask/stop），對話才會留在側欄「最近」、重整後還在。同一個 request_id
   // 的完成與停止由後端唯一索引收斂成同一列，後端自己已記下的失敗輪不會多出一列。
   // `my` 是這一輪的世代：回應在途期間使用者已重生／送出新題／切換對話（都會 ++reqId），
@@ -160,11 +165,13 @@ export function useAskController(): UseAskController {
     const onPageHide = () => {
       const turnId = streamTurnRef.current
       if (!turnId || !askCtrl.current || streamDoneRef.current || !streamRequestIdRef.current) return
-      saveUnfinished(unfinishedBody(turnId), { resume: true, fresh: isFreshStream(streamBodyRef.current) })
+      saveUnfinished(unfinishedBody(turnId), {
+        resume: true, fresh: isFreshStream(streamBodyRef.current), startedAt: startedAtOf(turnId),
+      })
     }
     window.addEventListener('pagehide', onPageHide)
     return () => window.removeEventListener('pagehide', onPageHide)
-  }, [unfinishedBody])
+  }, [unfinishedBody, startedAtOf])
 
   // 讀一條串流（新提問、重生、編輯、重整後接回都走這裡），事件寫到 turnId 那一輪。
   // loadedIds：接回時載入的對話裡已有的列。done 的 qa_id 已在其中＝重整前就已落庫，載入的那一列就是它，
@@ -193,7 +200,7 @@ export function useAskController(): UseAskController {
       streamHandleRef.current = null
       return () => {
         if (body && interrupted && body.request_id) {
-          saveUnfinished(body, { resume: true, fresh: isFreshStream(meta) })
+          saveUnfinished(body, { resume: true, fresh: isFreshStream(meta), startedAt: startedAtOf(target) })
           if (creating) settlePending(target, null)
         } else if (body && isFreshStream(meta)) void keepUnfinished(target, body, my)
         else if (creating && !done) settlePending(target, null)
@@ -251,7 +258,7 @@ export function useAskController(): UseAskController {
         after()
       } else if (handle.detached && !done) settleDetached(null)
     }
-  }, [settlePending, unfinishedBody, keepUnfinished, qc, dispatch])
+  }, [settlePending, unfinishedBody, startedAtOf, keepUnfinished, qc, dispatch])
 
   const begin = useCallback((turnId: string, handle: StreamHandle, requestId: string, meta: StreamMeta) => {
     askCtrl.current = handle.ctrl
@@ -292,6 +299,8 @@ export function useAskController(): UseAskController {
     }
     const meta: StreamMeta = { regenerateOf: u.body.regenerate_of, editOf: u.body.edit_of, fresh: u.fresh }
     const question = u.body.question
+    // 計時接著重整前的走；沒有開始時間的存檔（舊格式）只能從現在起算。
+    const startedAt = u.startedAt ?? Date.now()
     let turnId: string
     const ref = meta.regenerateOf ?? meta.editOf
     if (ref) {
@@ -299,14 +308,14 @@ export function useAskController(): UseAskController {
       const turn = stateRef.current.turns.find(item => item.qaId === ref || item.id === ref || item.rootQaId === ref)
       if (!turn) { handle.ctrl.abort(); return true }
       turnId = turn.id
-      if (meta.regenerateOf) dispatch({ type: 'regenerate-start', id: turnId })
+      if (meta.regenerateOf) dispatch({ type: 'regenerate-start', id: turnId, startedAt })
       else {
         dispatch({ type: 'truncate-after', id: turnId })
-        dispatch({ type: 'submit-edit', id: turnId, question })
+        dispatch({ type: 'submit-edit', id: turnId, question, startedAt })
       }
     } else {
       turnId = newId()
-      dispatch({ type: 'submit', id: turnId, question, startedAt: Date.now() })
+      dispatch({ type: 'submit', id: turnId, question, startedAt })
     }
     begin(turnId, handle, requestId, meta)
     const creating = !convId
@@ -391,7 +400,7 @@ export function useAskController(): UseAskController {
   }, [unfinishedBody, keepUnfinished, dispatch])
 
   const regenerate = useCallback((turnId: string, qaId: string | null, question: string) => {
-    dispatch({ type: 'regenerate-start', id: turnId })
+    dispatch({ type: 'regenerate-start', id: turnId, startedAt: Date.now() })
     const body: { question: string; conversation_id?: string; regenerate_of?: string } = { question }
     if (convRef.current) body.conversation_id = convRef.current
     if (qaId) body.regenerate_of = qaId
@@ -402,7 +411,7 @@ export function useAskController(): UseAskController {
     const q = newQuestion.trim()
     if (!q) return
     dispatch({ type: 'truncate-after', id: turnId })
-    dispatch({ type: 'submit-edit', id: turnId, question: q })
+    dispatch({ type: 'submit-edit', id: turnId, question: q, startedAt: Date.now() })
     const body: { question: string; conversation_id?: string; edit_of?: string } = { question: q }
     if (convRef.current) body.conversation_id = convRef.current
     if (qaId) body.edit_of = qaId
