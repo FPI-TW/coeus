@@ -2,9 +2,11 @@
 Description=每 2 分鐘探測遠端 rerank 的 Pod（/health、模型、極小的 /rerank）
 
 [Timer]
-# 與其他探針同一個起步時間；探的是遠端的 Pod，不必等本機 web 預熱，但 incident 那組的空窗是照 5 分鐘校準的。
-OnBootSec=5min
-OnUnitActiveSec=2min
+# 偶數分鐘的 :00。**刻意用牆上時鐘（OnCalendar），不用 OnBootSec／OnUnitActiveSec**：後者的相位取決於
+# timer 何時被啟用，探針與事件處理一起 `enable --now` 就會同相位——探針還在跑時事件處理只讀得到
+# 「執行中」，觀測永遠不更新。事件處理（report-mark-rerank-incident.timer）固定在奇數分鐘的 :30，
+# 兩者的相位與安裝、重啟的時間點無關。改這裡要連那一支一起看（tests/test_check_rerank_health.py 守間距）。
+OnCalendar=*-*-* *:00/2:00
 # **刻意不設 Persistent=true**：錯過的探測沒有補跑價值——狀態是「此刻」的性質。
 # 2 分鐘與 AccuracySec=10s 與其他探針一致：incident_handler.sh 的過期與信任窗門檻是照這個週期校準的。
 AccuracySec=10s
