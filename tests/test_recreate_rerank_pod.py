@@ -127,7 +127,7 @@ class CreateTests(_Case):
             "image": "ghcr.io/huggingface/text-embeddings-inference:89-1.10.0",
             "cmd": ["--model-id", "BAAI/bge-reranker-v2-m3", "--dtype", "float32", "--max-client-batch-size", "64"],
             "env": {"API_KEY": TEI_KEY},
-            "cloud": "COMMUNITY",
+            "cloud": "SECURE",
             "gpu": {"id": "NVIDIA GeForce RTX 4090", "count": 1},
             "disk": 30,
             "ports": ["80/http"],
@@ -149,8 +149,8 @@ class CreateTests(_Case):
         self.assertEqual(self.main("--create-attempts", "3"), 1)
         self.assertEqual(self.http.count("POST", f"{rr.API_BASE}/pods"), 3)
         for _m, _u, _h, body in self.http.calls:
-            self.assertEqual(json.loads(body)["cloud"], "COMMUNITY")
-        self.assertIn("--cloud SECURE", self.err.getvalue())
+            self.assertEqual(json.loads(body)["cloud"], "SECURE")
+        self.assertIn("--cloud COMMUNITY", self.err.getvalue())
         self.assertIn("沒有建立任何 Pod", self.err.getvalue())
 
     def test_other_errors_do_not_retry_and_never_echo_secrets(self):
@@ -162,10 +162,10 @@ class CreateTests(_Case):
         self.assertIn("rejected", self.err.getvalue())
         self.assert_no_secrets()
 
-    def test_secure_cloud_only_by_flag(self):
+    def test_community_cloud_only_by_flag(self):
         self.http.on("POST", f"{rr.API_BASE}/pods", (201, _pod())).healthy_tei()
-        self.assertEqual(self.main("--cloud", "SECURE"), 0, self.output())
-        self.assertEqual(json.loads(self.http.calls[0][3])["cloud"], "SECURE")
+        self.assertEqual(self.main("--cloud", "COMMUNITY"), 0, self.output())
+        self.assertEqual(json.loads(self.http.calls[0][3])["cloud"], "COMMUNITY")
 
     def test_missing_key_file(self):
         (self.tmp / "runpod.key").unlink()
@@ -187,7 +187,7 @@ class RedactionTests(unittest.TestCase):
         http.on("POST", f"{rr.API_BASE}/pods", (201, _pod()))
         api = rr.RunPod(RUNPOD_KEY, http)
         self.assertNotIn(TEI_KEY, json.dumps(api.get(POD_ID)))
-        pod = rr.create_pod(api, TEI_KEY, "COMMUNITY", attempts=1, wait=0, sleep=lambda _s: None,
+        pod = rr.create_pod(api, TEI_KEY, "SECURE", attempts=1, wait=0, sleep=lambda _s: None,
                             console=rr.Console(out=io.StringIO()))
         self.assertNotIn(TEI_KEY, json.dumps(pod))
 
@@ -288,6 +288,12 @@ class ReplaceEnvTests(_Case):
     def test_remote_replace_mode(self):
         self.assertEqual(rr.main(["--_replace-env", str(self.env), "--_url", URL]), 0)
         self.assertIn(f"RERANK_REMOTE_URL={URL}\n", self.env.read_text(encoding="utf-8"))
+
+    def test_remote_replace_mode_clears_with_empty_url(self):
+        self.assertEqual(rr.main(["--_replace-env", str(self.env), "--_url", ""]), 0)
+        text = self.env.read_text(encoding="utf-8")
+        self.assertIn("\nRERANK_REMOTE_URL=\n", text)
+        self.assertIn(f"RERANK_REMOTE_API_KEY={TEI_KEY}\n", text)
 
 
 class Ec2Tests(_Case):

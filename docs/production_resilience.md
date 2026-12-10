@@ -2046,6 +2046,12 @@ sudo systemctl disable --now report-mark-beacon.timer
 那台 Pod 不能用時問答自動退回本機 CPU、候選數降回 16——照樣回得出答案、`/healthz` 照樣綠，但品質與延遲已經退回去了，
 而 Pod 不會自己回來。這組探針讓這件事送到 Slack。
 
+<!-- export-omit:begin -->
+廷豐兩台主機的遠端 rerank 平常是關的（`RERANK_REMOTE_URL` 空），探針每輪回 `3`、不告警；只有展示期間開著
+（`scripts/rerank_pod.py on`，兩台共用一台 Pod）時探針才真的在看。展示後 `scripts/rerank_pod.py off` 把兩台的網址清空再停 Pod，
+所以關的過程不會觸發告警。
+<!-- export-omit:end -->
+
 ### 檢查什麼
 
 `scripts/check_rerank_health.sh` 每 2 分鐘跑一次（偶數分鐘的 :00），只用 curl／coreutils。設定讀 repo 根的 `.env`（web 用的同一份，逐行解析、
@@ -2092,10 +2098,24 @@ journalctl -u report-mark-rerank-health -n 4 --no-pager
 
 ### 處置
 
-1. 在辦公室主機的部署目錄跑 `scripts/recreate_rerank_pod.py` 重建 Pod（RunPod 的帳號金鑰只在那一台）。
-2. Pod 的網址或金鑰有變時，照腳本的輸出更新出事那台 repo 根 `.env` 的 `RERANK_REMOTE_URL`／`RERANK_REMOTE_API_KEY` 並重啟 web。
+1. 讓 Pod 回來（重建或重新啟動），或決定先不用遠端。
+2. Pod 的網址或金鑰有變時，更新出事那台 repo 根 `.env` 的 `RERANK_REMOTE_URL`／`RERANK_REMOTE_API_KEY` 並重啟 web；
+   先不用遠端就把 `RERANK_REMOTE_URL` 清空並重啟 web。
 3. 驗收：`sudo systemctl start report-mark-rerank-health.service` 後 `journalctl -u report-mark-rerank-health -n 1` 是
-   `status=ok reason=healthy`；下一輪事件處理送出 RESOLVED。
+   `status=ok reason=healthy`（清空時探針回 `3`）；下一輪事件處理送出 RESOLVED。
+
+<!-- export-omit:begin -->
+廷豐兩台主機的第 1、2 步是在辦公室主機的部署目錄跑一個指令（RunPod 的帳號金鑰只在那一台；先 `status` 看 Pod 與兩台的現況）：
+
+```bash
+uv run python scripts/rerank_pod.py status
+uv run python scripts/rerank_pod.py on --yes    # 展示還要用：Pod 不見就新建、停著就啟動，兩台接上新網址並重啟 web
+uv run python scripts/rerank_pod.py off --yes   # 展示結束或不用了：兩台清空網址並重啟 web，再停 Pod
+```
+
+通知文字裡的 `scripts/recreate_rerank_pod.py` 是只重建一台 Pod 的單步版本；兩台一起接回去用 `rerank_pod.py on`
+（細節見 `docs/CONTAINER_DEPLOYMENT.md`「遠端 GPU rerank（TEI）」）。
+<!-- export-omit:end -->
 
 `reason=model_mismatch` 表示 Pod 跑的不是 `RERANK_MODEL`，`auth_rejected` 表示金鑰不一致——兩者重建 Pod 不一定解決，先對
 `.env` 與 Pod 的啟動參數。Pod 修好之前不必做任何事讓問答繼續：退回本機 CPU 是自動的。
