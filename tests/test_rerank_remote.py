@@ -254,14 +254,16 @@ class RemoteRerankScoresTests(_ModuleStateCase):
         self.assertEqual(t["read"], 7.5)
         self.assertEqual(t["connect"], 7.5)
 
-    def test_long_deadline_keeps_connect_cap(self):
+    def test_long_deadline_is_capped_by_remote_timeout(self):
         tei = _FakeTEI()
         self.install(tei)
-        with mock.patch.object(rr, "_monotonic", lambda: 1000.0):
+        settings = mock.Mock(rerank_remote_timeout=4.0)
+        with mock.patch.object(rr, "_monotonic", lambda: 1000.0), \
+             mock.patch.object(rr, "get_settings", lambda: settings):
             rr.rerank_scores("q", ["passage-1"], deadline=1060.0)
         t = tei.requests[0].extensions["timeout"]
-        self.assertEqual(t["read"], 60.0)
-        self.assertEqual(t["connect"], rr._REMOTE_CONNECT_TIMEOUT)
+        self.assertEqual(t["read"], 4.0)
+        self.assertEqual(t["connect"], 4.0)
 
     def test_nearly_expired_deadline_uses_floor(self):
         tei = _FakeTEI()
@@ -277,11 +279,13 @@ class RemoteRerankScoresTests(_ModuleStateCase):
         self.assertEqual(rr.rerank_scores("q", ["passage-1"], deadline=monotonic() - 1), [])
         self.assertEqual(tei.requests, [])
 
-    def test_no_deadline_uses_default_timeout(self):
+    def test_no_deadline_uses_remote_timeout(self):
         tei = _FakeTEI()
         self.install(tei)
-        rr.rerank_scores("q", ["passage-1"])
-        self.assertEqual(tei.requests[0].extensions["timeout"]["read"], rr._REMOTE_DEFAULT_TIMEOUT)
+        settings = mock.Mock(rerank_remote_timeout=4.0)
+        with mock.patch.object(rr, "get_settings", lambda: settings):
+            rr.rerank_scores("q", ["passage-1"])
+        self.assertEqual(tei.requests[0].extensions["timeout"]["read"], 4.0)
 
 
 class RemoteFailOpenTests(_ModuleStateCase):

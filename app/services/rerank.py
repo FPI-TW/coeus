@@ -18,7 +18,11 @@ fail-open，不觸發 `_load_failed` 熔斷：遠端晃一下不該讓 rerank �
 `RERANK_REMOTE_FAILURE_THRESHOLD` 次就標記「遠端不可用」，之後的請求改用本機 CPU 打分，
 候選數由 `candidate_limit` 壓到 `RERANK_FALLBACK_CANDIDATES`（CPU 跑不動遠端的候選數）。
 不可用期間每 `RERANK_REMOTE_RETRY_SECONDS` 秒放一個請求先讀遠端的 `/info` 試探，成功就恢復。
-失敗的那一筆請求本身仍是 fail-open，不在同一筆裡改跑 CPU。
+
+遠端單次請求以牆鐘封頂在 `RERANK_REMOTE_TIMEOUT` 秒（與剩餘 deadline 取小）：活著但不回應的
+遠端不會把一題拖到整個 `ASK_RERANK_TIMEOUT`。失敗（含逾時）的那一筆，候選數不超過
+`RERANK_FALLBACK_CANDIDATES`、退路模型已載入、剩餘 deadline 至少 `_LOCAL_FALLBACK_MIN_SECONDS`
+秒時，在同一筆請求內改用本機打分；否則 fail-open。
 
 兩條路徑的截斷不同：本機在 tokenizer 截到 512 token；遠端交給 TEI 截到模型上限
 （bge-reranker-v2-m3 為 8192 token）。query＋片段不超過 512 token 時兩邊看到的輸入相同；
@@ -29,10 +33,12 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import json as _json
 import logging
 import math
 import threading
 from time import monotonic as _monotonic
+from time import monotonic as _wall_clock  # 遠端請求的牆鐘；與 `_monotonic` 分開，測試各自替換
 from urllib.parse import urlsplit
 
 from app.config import get_settings
@@ -51,10 +57,14 @@ _BATCH_SIZE = 16
 # `--max-client-batch-size 64` 啟動（docs/CONTAINER_DEPLOYMENT.md「遠端 GPU rerank（TEI）」）。
 _REMOTE_BATCH_SIZE = 64
 _REMOTE_CONNECT_TIMEOUT = 10.0
-# 沒有 deadline 的呼叫（離線量測）用的讀取逾時；線上一律由 deadline 換算。
+# 直接呼叫 `compute_score`／`served_model` 而沒給逾時（離線量測）時的上限；
+# 線上的 `rerank_scores` 一律帶 min(剩餘 deadline, `RERANK_REMOTE_TIMEOUT`)。
 _REMOTE_DEFAULT_TIMEOUT = 60.0
 # 不可用期間試探遠端 `/info` 的逾時：試探那一筆請求最多多等這麼久才改用本機。
 _REMOTE_PROBE_TIMEOUT = 3.0
+# 遠端失敗後在同一筆請求內改用本機打分，剩餘 deadline 至少要這麼多秒：CPU 跑 16 候選
+# 實測一輪 7.6–13.7 秒（docs/CAPACITY.md），而且單一批次中途沒有中止點。
+_LOCAL_FALLBACK_MIN_SECONDS = 15.0
 
 # 遠端模式的本機退路模型（本機模式不使用，恆為 None）。載入失敗只代表沒有退路，
 # 不動 `_load_failed`：遠端可用時照用遠端。
@@ -127,8 +137,10 @@ class _RemoteCrossEncoder:
     超過 512 token 的片段（主要是大表格 chunk）兩邊分數可能不同。
 
     Bearer 與逾時逐請求帶，不寫在 client 上，所以注入的 client（單測、量測）行為相同。
-    單一數字的逾時是 httpx 各階段（連線、讀、寫）各自的上限，不是整個請求的總時限；
-    連線階段另以 `_REMOTE_CONNECT_TIMEOUT` 封頂。
+    httpx 的逾時是各階段（連線、讀、寫、等連線池）各自的上限，不是整個請求的總時限，
+    所以每個請求放在背景執行緒送，呼叫端以牆鐘等 `timeout` 秒，到了就拋 `TimeoutError`
+    （`_request`）。被放棄的執行緒以串流讀回應、每塊之間檢查同一個牆鐘，所以慢慢滴資料的
+    遠端也留不住它。連線階段另以 `_REMOTE_CONNECT_TIMEOUT` 封頂。
     """
 
     batch_size = _REMOTE_BATCH_SIZE
@@ -148,6 +160,40 @@ class _RemoteCrossEncoder:
         total = _REMOTE_DEFAULT_TIMEOUT if timeout is None else float(timeout)
         return self._httpx.Timeout(total, connect=min(total, _REMOTE_CONNECT_TIMEOUT))
 
+    def _request(self, method: str, path: str, timeout: float | None, *, json=None):
+        """送一個請求並回解析後的 JSON；整個請求（連線到讀完）最多等 `timeout` 秒牆鐘。
+
+        逾時拋 `TimeoutError`；連線錯誤、非 2xx、不是 JSON 照原樣拋。"""
+        total = _REMOTE_DEFAULT_TIMEOUT if timeout is None else float(timeout)
+        cutoff = _wall_clock() + total
+        box: dict = {}
+        done = threading.Event()
+
+        def _run() -> None:
+            try:
+                with self._client.stream(
+                    method, f"{self._base}{path}", json=json, headers=self._headers,
+                    timeout=self._timeout(total),
+                ) as resp:
+                    resp.raise_for_status()
+                    chunks = []
+                    for chunk in resp.iter_bytes():
+                        if _wall_clock() >= cutoff:
+                            raise TimeoutError("remote rerank: response body overran the time limit")
+                        chunks.append(chunk)
+                box["value"] = _json.loads(b"".join(chunks))
+            except BaseException as exc:  # 交給等待的呼叫端拋；沒人等了就丟掉
+                box["error"] = exc
+            finally:
+                done.set()
+
+        threading.Thread(target=_run, name="rerank-remote", daemon=True).start()
+        if not done.wait(total):
+            raise TimeoutError(f"remote rerank: no response within {total:.1f}s")
+        if "error" in box:
+            raise box["error"]
+        return box["value"]
+
     def compute_score(self, pairs, normalize: bool = False, timeout: float | None = None) -> list[float]:
         pairs = list(pairs)
         if not pairs:
@@ -155,14 +201,10 @@ class _RemoteCrossEncoder:
         query = pairs[0][0]
         if any(q != query for q, _ in pairs):
             raise ValueError("remote rerank: 同一次呼叫只能有一個 query")
-        resp = self._client.post(
-            f"{self._base}/rerank",
+        items = self._request(
+            "POST", "/rerank", timeout,
             json={"query": query, "texts": [p for _, p in pairs], "raw_scores": True, "truncate": True},
-            headers=self._headers,
-            timeout=self._timeout(timeout),
         )
-        resp.raise_for_status()
-        items = resp.json()
         if not isinstance(items, list) or len(items) != len(pairs):
             raise ValueError("remote rerank: 回傳筆數與輸入不符")
         scores: list[float | None] = [None] * len(pairs)
@@ -177,13 +219,7 @@ class _RemoteCrossEncoder:
 
     def served_model(self, timeout: float = _REMOTE_CONNECT_TIMEOUT) -> str:
         """TEI `/info` 的 model_id；連不上或非 2xx 時拋例外。"""
-        resp = self._client.get(
-            f"{self._base}/info",
-            headers=self._headers,
-            timeout=self._timeout(timeout),
-        )
-        resp.raise_for_status()
-        return str(resp.json().get("model_id", ""))
+        return str(self._request("GET", "/info", timeout).get("model_id", ""))
 
     def host(self) -> str:
         """log 用：只有主機名，不含路徑、查詢字串與帳密。"""
@@ -390,34 +426,23 @@ def warmup() -> bool:
     return True
 
 
-def rerank_scores(
-    query: str, passages: list[str], deadline: float | None = None
-) -> list[float]:
-    """回每個 passage 對 query 的相關度 ∈ [0,1]（sigmoid 正規化）。
+def _same_request_fallback(n_passages: int, deadline: float | None):
+    """遠端失敗的那一筆能不能在同一筆請求內改用本機：可以就回退路模型，否則 None。
 
-    空 passages → []；模型不可用（載入失敗/已熔斷）→ [] → rerank_scored 以形狀不符 fail-open。
-    deadline（time.monotonic 基準）到期 → 中止並回 []（同樣走 fail-open）；分批推論使
-    中止在批次邊界生效。compute_score 恆回 list；保留 float→list 防禦以相容注入 fake 的單測。
+    只用已經載入的退路模型（不在請求裡冷載入）；候選數超過 `RERANK_FALLBACK_CANDIDATES`
+    或剩餘 deadline 不到 `_LOCAL_FALLBACK_MIN_SECONDS` 就不跑（CPU 單一批次沒有中止點）。"""
+    fallback = _fallback_model
+    if fallback is None or n_passages > get_settings().rerank_fallback_candidates:
+        return None
+    if deadline is not None and deadline - _monotonic() < _LOCAL_FALLBACK_MIN_SECONDS:
+        return None
+    return fallback
 
-    遠端模式每批（64 筆）一個 HTTP 請求，逾時＝剩餘 deadline（下限 0.1 秒）；遠端錯誤
-    以例外往上拋，由 rerank_scored 接住 fail-open，不熔斷，只記進遠端健康狀態。
-    遠端不可用時改用本機退路（`_pick_backend`）；候選數超過 `RERANK_FALLBACK_CANDIDATES`
-    （候選數算好之後遠端才被標記不可用）就回 []，不讓 CPU 跑遠端的候選數。
-    """
-    if not passages:
-        return []
-    primary = _get_model()
-    if primary is None:
-        return []
-    model, backend = _pick_backend(primary, deadline)
-    remote = backend == "remote"
-    if model is not primary:
-        limit = get_settings().rerank_fallback_candidates
-        if len(passages) > limit:
-            logger.warning(
-                "rerank fallback skipped: %d passages exceed local limit %d", len(passages), limit
-            )
-            return []
+
+def _score_batches(
+    model, query: str, passages: list[str], deadline: float | None, *, remote: bool
+) -> list[float] | None:
+    """分批打分；deadline 到期回 None。遠端失敗記進健康狀態後照原樣拋。"""
     batch_size = model.batch_size if remote else _BATCH_SIZE
     scores: list[float] = []
     for i in range(0, len(passages), batch_size):
@@ -426,12 +451,14 @@ def rerank_scores(
                 "rerank deadline reached after %d/%d passages; aborting",
                 i, len(passages),
             )
-            return []
+            return None
         batch = passages[i : i + batch_size]
         pairs = [(query, p) for p in batch]
         if remote:
-            # HTTP 逾時綁剩餘期限：被放棄的請求不再占住 rerank 名額
-            timeout = None if deadline is None else max(0.1, deadline - _monotonic())
+            # 單次請求的牆鐘上限：RERANK_REMOTE_TIMEOUT 與剩餘期限取小
+            timeout = get_settings().rerank_remote_timeout
+            if deadline is not None:
+                timeout = max(0.1, min(timeout, deadline - _monotonic()))
             try:
                 raw = model.compute_score(pairs, normalize=True, timeout=timeout)
             except Exception:
@@ -443,6 +470,55 @@ def rerank_scores(
         if isinstance(raw, (int, float)):
             raw = [raw]
         scores.extend(float(s) for s in raw)
+    return scores
+
+
+def rerank_scores(
+    query: str, passages: list[str], deadline: float | None = None
+) -> list[float]:
+    """回每個 passage 對 query 的相關度 ∈ [0,1]（sigmoid 正規化）。
+
+    空 passages → []；模型不可用（載入失敗/已熔斷）→ [] → rerank_scored 以形狀不符 fail-open。
+    deadline（time.monotonic 基準）到期 → 中止並回 []（同樣走 fail-open）；分批推論使
+    中止在批次邊界生效。compute_score 恆回 list；保留 float→list 防禦以相容注入 fake 的單測。
+
+    遠端模式每批（64 筆）一個 HTTP 請求，牆鐘逾時＝min(剩餘 deadline, `RERANK_REMOTE_TIMEOUT`)
+    （下限 0.1 秒）；沒有 deadline 時就是 `RERANK_REMOTE_TIMEOUT`。遠端錯誤（含逾時）不熔斷，
+    只記進遠端健康狀態；那一筆在 `_same_request_fallback` 允許時改用本機打分（後端記 `local`），
+    否則以例外往上拋，由 rerank_scored 接住 fail-open。
+    遠端不可用時改用本機退路（`_pick_backend`）；候選數超過 `RERANK_FALLBACK_CANDIDATES`
+    （候選數算好之後遠端才被標記不可用）就回 []，不讓 CPU 跑遠端的候選數。
+    """
+    if not passages:
+        return []
+    primary = _get_model()
+    if primary is None:
+        return []
+    model, backend = _pick_backend(primary, deadline)
+    if model is not primary:
+        limit = get_settings().rerank_fallback_candidates
+        if len(passages) > limit:
+            logger.warning(
+                "rerank fallback skipped: %d passages exceed local limit %d", len(passages), limit
+            )
+            return []
+    if backend == "remote":
+        try:
+            scores = _score_batches(model, query, passages, deadline, remote=True)
+        except Exception as exc:
+            fallback = _same_request_fallback(len(passages), deadline)
+            if fallback is None:
+                raise
+            logger.warning(
+                "remote rerank failed (%s); scoring %d passages locally in the same request",
+                type(exc).__name__, len(passages),
+            )
+            backend = "local"
+            scores = _score_batches(fallback, query, passages, deadline, remote=False)
+    else:
+        scores = _score_batches(model, query, passages, deadline, remote=False)
+    if scores is None:
+        return []
     report = _backend_report.get()
     if report is not None:
         report["backend"] = backend

@@ -218,7 +218,7 @@ services:
 
 ## 遠端 GPU rerank（TEI）
 
-選配，預設關。問答的 cross-encoder rerank 預設在 web 容器內以 CPU 推論；設了 `RERANK_REMOTE_URL` 之後改打另一台 GPU 主機上的 [text-embeddings-inference](https://github.com/huggingface/text-embeddings-inference)（TEI）`/rerank`。web 仍會載入本機的 reranker 當退路：遠端連續失敗就改用本機 CPU，候選數上限降為 `RERANK_FALLBACK_CANDIDATES`（預設 16），遠端恢復後自動切回（細節見 `docs/ARCHITECTURE.md` 的 rerank 契約）。記憶體需求因此與本機模式相同。嵌入模型不受影響。
+選配，預設關。問答的 cross-encoder rerank 預設在 web 容器內以 CPU 推論；設了 `RERANK_REMOTE_URL` 之後改打另一台 GPU 主機上的 [text-embeddings-inference](https://github.com/huggingface/text-embeddings-inference)（TEI）`/rerank`。web 仍會載入本機的 reranker 當退路：遠端單次請求最多等 `RERANK_REMOTE_TIMEOUT` 秒（預設 10），遠端連續失敗就改用本機 CPU，候選數上限降為 `RERANK_FALLBACK_CANDIDATES`（預設 16），遠端恢復後自動切回（細節見 `docs/ARCHITECTURE.md` 的 rerank 契約）。記憶體需求因此與本機模式相同。嵌入模型不受影響。
 
 ### 伺服器
 
@@ -248,7 +248,7 @@ docker run --gpus all -p 8080:80 -v tei-data:/data \
 - 模型快取在容器的 `/data`：掛 volume，否則每次重建容器都重新下載權重（約 2.3 GB）。第一次啟動要能連到 Hugging Face。
 - 映像的 HTTP 埠是 80。
 
-對外一律走 TLS：金鑰是 Bearer，明文 HTTP 會外洩。前面的反向代理單次請求的時限要大於 app 的 `ASK_RERANK_TIMEOUT`（預設 60 秒），否則代理先斷線。
+對外一律走 TLS：金鑰是 Bearer，明文 HTTP 會外洩。前面的反向代理單次請求的時限要大於 app 的 `RERANK_REMOTE_TIMEOUT`（預設 10 秒），否則代理先斷線。
 
 在 RunPod 上：Pod 的 Container Image 填上表的映像，Container Start Command 填上面 `--model-id` 起的參數，Expose HTTP Ports 填 `80`，環境變數加 `API_KEY`，Volume 掛在 `/data`。對外網址是 `https://<pod-id>-80.proxy.runpod.net`；這個 proxy 單次請求上限 100 秒。
 
@@ -263,7 +263,9 @@ RERANK_REMOTE_API_KEY=<TEI 的 API_KEY>
 
 `RERANK_REMOTE_URL` 不含 `/rerank`。留空（預設）就是本機 CPU。`ASK_RERANK_ENABLED`、`ASK_RERANK_CANDIDATES`、`ASK_RERANK_TIMEOUT` 兩種模式共用。
 
-遠端失敗（連不上、逾時、非 2xx、回傳格式不對）只影響當下那一題：該題以未重排的順序作答，web 日誌有 `rerank failed, fall back to fused order`，下一題照常打遠端。啟動時連不上只記 `remote rerank unreachable at warmup`，不關 rerank。
+`RERANK_REMOTE_TIMEOUT`（秒，預設 10）是遠端單次請求從連線到讀完回應的上限，實際值再與該題剩餘的 `ASK_RERANK_TIMEOUT` 取小；逾時算一次遠端失敗。
+
+遠端失敗（連不上、逾時、非 2xx、回傳格式不對）只影響當下那一題：候選數不超過 `RERANK_FALLBACK_CANDIDATES` 時當場改用本機 CPU 打分（web 日誌有 `scoring N passages locally in the same request`）；超過的以未重排的順序作答（`rerank failed, fall back to fused order`）。還沒連續失敗到門檻之前，下一題照常打遠端。啟動時連不上只記 `remote rerank unreachable at warmup`，不關 rerank。
 
 截斷由 TEI 做到模型上限（8192 token），本機路徑是 512 token。query 加片段超過 512 token 時（主要是大表格），兩種模式的分數可能不同。
 
