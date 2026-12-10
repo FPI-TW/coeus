@@ -92,6 +92,9 @@ class Quality:
     chart_words_dropped: int = 0  # 圖區內丟掉的刻度／圖例詞
     tables_retried: int = 0  # 框線表體檢可疑、以詞重建成功的張數
     tables_rejected: int = 0  # 體檢可疑且重建失敗、退回文字流的張數
+    # 圖表區塊數（帶資料標籤的向量圖，§13）。只進檢索片段、不進全文；這個鍵存在與否也是
+    # `backfill_extraction.py --figures-only` 判斷「這篇補過圖表片段沒有」的依據。
+    figure_blocks: int = 0
 
     def as_flags(self) -> dict[str, Any]:
         d = asdict(self)
@@ -222,4 +225,5 @@ def measure(doc: Document, renderer: Any | None = None) -> Quality:
         chart_words_dropped=int(layout.get("chart_words_dropped") or 0),
         tables_retried=int(layout.get("tables_retried") or 0),
         tables_rejected=int(layout.get("tables_rejected") or 0),
+        figure_blocks=int(layout.get("figure_blocks") or 0),
     )

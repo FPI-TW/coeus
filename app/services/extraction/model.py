@@ -41,11 +41,16 @@ BlockType = Literal[
     "header",
     "footer",
     "footnote",
+    "figure",
 ]
 
 # 序列化時預設丟掉的型別：頁首頁尾是每頁重複的樣板文字，混進 full_text 會
 # 讓檢索把「XX證券投資顧問股份有限公司」當成每篇研報都命中的詞。
 DEFAULT_DROP: tuple[BlockType, ...] = ("header", "footer")
+
+# 圖表區塊文字的開頭標記。檢索片段以它開頭就是圖表片段（`report_chunk` 沒有型別欄，
+# `scripts/backfill_extraction.py --figures-only` 重跑時也靠它找出舊的圖表片段）。
+FIGURE_MARK = "【圖表】"
 
 # bbox 量化位數。pdfminer 的座標是浮點運算結果，跨版本末位會漂。
 _BBOX_Q = 2
@@ -103,6 +108,10 @@ class Page:
     blocks: tuple[Block, ...] = ()
     failed: bool = False
     error: str | None = None
+    # 圖表區塊（`type == "figure"`）。**刻意不放進 `blocks`**：`blocks` 是 `full_text`、Block
+    # 索引、品質指標與頁首頁尾判定的共同來源，圖表區塊只供檢索片段使用（`figure_texts`），
+    # 放在另一個欄位，才能保證加了它之後 `serialize` 的輸出逐字不變。
+    figures: tuple[Block, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -129,6 +138,16 @@ class Document:
         out = [b for p in self.pages for b in p.blocks if b.type not in dropped]
         out.sort(key=lambda b: b.sort_key)
         return tuple(out)
+
+
+def figure_texts(doc: Document) -> tuple[tuple[int, str], ...]:
+    """全文件的圖表區塊：`(page_no, 文字)`，依頁、依版面順序。只供切塊用，不進 `serialize`。"""
+    out: list[tuple[int, str]] = []
+    for p in doc.pages:
+        for b in sorted(p.figures, key=lambda b: b.sort_key):
+            if b.text.strip():
+                out.append((b.page_no, b.text))
+    return tuple(out)
 
 
 # ── 表格 → markdown ─────────────────────────────────────────────────────────

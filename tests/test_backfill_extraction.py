@@ -282,6 +282,117 @@ class ScriptTests(unittest.TestCase):
         self.assertEqual(len(session.calls), 2)
 
 
+class _FakeChunkTable:
+    """`report_chunk` 的最小替身：只認 --figures-only 用到的四種陳述式，其餘一律拒絕。"""
+
+    def __init__(self, rows: list[dict], flags: dict, full_text: str):
+        self.rows = rows
+        self.flags = flags
+        self.full_text = full_text
+        self.statements: list[str] = []
+        self.commits = 0
+
+    async def execute(self, stmt, params=None):
+        sql = " ".join(str(stmt).split())
+        self.statements.append(sql)
+        if sql.startswith("SELECT md5(full_text)"):
+            return SimpleNamespace(scalar=lambda: __import__("hashlib").md5(self.full_text.encode()).hexdigest())
+        if sql.startswith("DELETE FROM research.report_chunk"):
+            self.rows[:] = [r for r in self.rows if r["content"][: params["n"]] != params["mark"]]
+            return SimpleNamespace()
+        if sql.startswith("SELECT COALESCE(max(chunk_index)"):
+            nxt = max((r["chunk_index"] for r in self.rows), default=-1) + 1
+            return SimpleNamespace(scalar=lambda: nxt)
+        if sql.startswith("INSERT INTO research.report_chunk"):
+            self.rows.extend({"id": r["id"], "chunk_index": r["chunk_index"], "content": r["content"]} for r in params)
+            return SimpleNamespace()
+        if sql.startswith("UPDATE research.research_report SET quality_flags"):
+            self.flags.update(__import__("json").loads(params["flags"]))
+            return SimpleNamespace()
+        raise AssertionError(f"--figures-only 不該執行這個陳述式：{sql}")
+
+    async def commit(self):
+        self.commits += 1
+
+
+class FiguresOnlyTests(unittest.TestCase):
+    """`--figures-only`：既有片段的 id 與 chunk_index 不變、full_text 不寫、摘錄不碰。"""
+
+    FIG = "【圖表】圖8：季營業收入\n1Q22：3,786\n2Q22：3,309"
+
+    def _run(self, session, res):
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(bf, "extract_text", return_value=res), \
+             mock.patch.dict(sys.modules, {"app.services.embed": SimpleNamespace(
+                 embed_texts=lambda chunks, batch_size=8: [[0.5, 0.25] for _ in chunks])}), \
+             mock.patch.object(bf.cache, "read_record", return_value=None):
+            path = Path(tmp) / "a.pdf"
+            path.write_bytes(b"x")
+            return asyncio.run(bf._backfill_figures(session, "rid", "hash", path, "pdfplumber", 8))
+
+    @staticmethod
+    def _res(figures=(), text="全文", extractor="pdfplumber", error=None, scanned=False):
+        return SimpleNamespace(text=text, figures=figures, extractor=extractor, error=error, scanned=scanned)
+
+    def test_figure_chunks_are_appended_and_existing_rows_untouched(self):
+        existing = [{"id": f"id-{i}", "chunk_index": i, "content": f"正文片段 {i}"} for i in range(3)]
+        session = _FakeChunkTable([dict(r) for r in existing], {"quality_score": 0.9}, "全文")
+        kind = self._run(session, self._res(figures=((4, self.FIG), (5, self.FIG.replace("圖8", "圖9")))))
+        self.assertEqual(kind, "figures_added")
+        self.assertEqual(session.rows[:3], existing, "既有片段的 id、chunk_index、內容都不得變動")
+        self.assertEqual([r["chunk_index"] for r in session.rows[3:]], [3, 4])
+        self.assertTrue(all(r["content"].startswith("【圖表】") for r in session.rows[3:]))
+        self.assertEqual(session.flags, {"quality_score": 0.9, "figure_blocks": 2})
+        self.assertEqual(session.commits, 1)
+
+    def test_rerun_replaces_only_previous_figure_chunks(self):
+        rows = [
+            {"id": "id-0", "chunk_index": 0, "content": "正文片段 0"},
+            {"id": "id-1", "chunk_index": 1, "content": "正文片段 1"},
+            {"id": "old-fig", "chunk_index": 2, "content": "【圖表】舊的圖表片段"},
+        ]
+        session = _FakeChunkTable(rows, {}, "全文")
+        self._run(session, self._res(figures=((4, self.FIG),)))
+        self.assertEqual([(r["id"], r["chunk_index"]) for r in session.rows[:2]], [("id-0", 0), ("id-1", 1)])
+        self.assertEqual(len(session.rows), 3)
+        self.assertEqual((session.rows[2]["chunk_index"], session.rows[2]["content"]), (2, self.FIG))
+        self.assertNotEqual(session.rows[2]["id"], "old-fig")
+
+    def test_no_figures_still_marks_the_report_done(self):
+        for res in (self._res(), self._res(extractor="pypdf", figures=((1, self.FIG),)), self._res(error="boom")):
+            session = _FakeChunkTable([{"id": "id-0", "chunk_index": 0, "content": "正文"}], {}, "全文")
+            self.assertEqual(self._run(session, res), "figures_none")
+            self.assertEqual(len(session.rows), 1)
+            self.assertEqual(session.flags, {"figure_blocks": 0})
+
+    def test_never_writes_full_text_or_touches_takeaways(self):
+        src = inspect.getsource(bf._backfill_figures)
+        for banned in ("replace_report_extraction", "reanchor_takeaways", "mark_report_extraction", "upload_file"):
+            self.assertNotIn(banned, src)
+        for sql in (bf.FIGURES_DELETE_SQL, bf.FIGURES_INSERT_SQL, bf.FIGURES_MARK_SQL):
+            self.assertNotIn("full_text", sql)
+            self.assertNotIn("report_takeaway", sql)
+        self.assertIn("left(content, :n) = :mark", bf.FIGURES_DELETE_SQL)
+
+    def test_differing_text_is_counted_not_rewritten(self):
+        bf._FIGURE_TALLY.update({"chunks": 0, "text_differs": 0})
+        session = _FakeChunkTable([], {}, "庫內的全文")
+        self._run(session, self._res(figures=((1, self.FIG),), text="重抽的全文"))
+        self.assertEqual(bf._FIGURE_TALLY["text_differs"], 1)
+        self.assertEqual(session.full_text, "庫內的全文")
+
+    def test_candidates_are_current_version_pdfplumber_without_the_flag(self):
+        sql = " ".join(bf.FIGURES_CANDIDATES_SQL.split())
+        self.assertIn("r.extraction_version = :target", sql)
+        self.assertIn("r.extractor = 'pdfplumber'", sql)
+        self.assertIn("-> 'figure_blocks') IS NULL", sql)
+        self.assertIn("ORDER BY r.report_date DESC NULLS LAST", sql)
+
+    def test_full_backfill_chunks_text_then_figures(self):
+        src = inspect.getsource(bf._backfill_path)
+        self.assertIn("chunk_document(to_chunk, res.figures)", src)
+
+
 class StoreTests(unittest.TestCase):
     def test_replace_report_extraction_updates_by_id_and_replaces_chunks(self):
         src = inspect.getsource(store.replace_report_extraction)
