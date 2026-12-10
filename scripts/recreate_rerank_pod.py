@@ -5,7 +5,7 @@
 `--apply ec2` 時同一支檔案經 ssh 的 stdin 送到 EC2 上的 python3 執行 `.env` 的替換（`--_replace-env`）。
 
 流程：
-1. `POST /v2/pods` 建 Pod（Community Cloud 的 RTX 4090；沒機器時重試數次，不自動改用 Secure）。
+1. `POST /v2/pods` 建 Pod（預設 Secure Cloud 的 RTX 4090，`--cloud COMMUNITY` 可改；沒機器時重試數次，不自動換雲別）。
 2. 等 `https://<pod-id>-80.proxy.runpod.net/health` 回 200，再確認 `/info` 的模型、不帶金鑰的 `/rerank` 回 401。
 3. `--apply test`：改辦公室主機部署目錄 `.env` 的 `RERANK_REMOTE_URL`（先備份、原子寫入、只動那一行），重啟由人執行。
    `--apply ec2 --yes`：經 ssh 對 EC2 的 `.env` 做同樣的替換、重啟 web、等 `/readyz`。沒有 `--yes` 只印計畫，
@@ -13,6 +13,8 @@
 4. `--delete-old <pod-id>`：新 Pod 接好之後刪舊的；刪除前確認名稱是本工具建的那個名字。
 
 金鑰只從檔案讀，不經 argv、不印出；RunPod 回應裡的 `env`（含 TEI 金鑰）在任何輸出前拿掉。
+
+平常的開與關（展示前開、展示後關，兩個環境一起接上或清空）用 `scripts/rerank_pod.py`，它共用本檔的函式。
 
 退出碼：0 完成、1 失敗（訊息在 stderr）、2 參數錯誤。
 """
@@ -157,6 +159,28 @@ class RunPod:
             raise RecreateError(f"查 Pod {pod_id} 失敗（HTTP {status}）：{_error_detail(body)}")
         return redact_pod(_json_object(body, f"GET /pods/{pod_id}"))
 
+    def list_named(self, name: str = POD_NAME) -> list[dict]:
+        """帳號裡名稱相符、還沒被終止的 Pod（`env` 已拿掉）。"""
+        status, body = self._call("GET", "/pods")
+        if status != 200:
+            raise RecreateError(f"列出 Pod 失敗（HTTP {status}）：{_error_detail(body)}")
+        try:
+            data = json.loads(body.decode("utf-8", "replace"))
+        except ValueError as e:
+            raise RecreateError("GET /pods 的回應不是 JSON") from e
+        if isinstance(data, dict):
+            data = next((data[k] for k in ("pods", "data", "items") if isinstance(data.get(k), list)), None)
+        if not isinstance(data, list):
+            raise RecreateError("GET /pods 的回應不是 Pod 的清單")
+        return [redact_pod(p) for p in data
+                if isinstance(p, dict) and p.get("name") == name and valid_pod_id(p.get("id"))
+                and pod_state(p) != "TERMINATED"]
+
+    def action(self, pod_id: str, action: str) -> tuple[int, str]:
+        """`start`／`stop`。回 (HTTP 狀態, 失敗時的說明)；要不要中止由呼叫端決定。"""
+        status, body = self._call("POST", f"/pods/{pod_id}/action", {"action": action})
+        return status, "" if status < 300 else _error_detail(body)
+
     def delete(self, pod_id: str) -> None:
         status, body = self._call("DELETE", f"/pods/{pod_id}")
         if status not in (200, 202, 204, 404):
@@ -174,7 +198,7 @@ def _json_object(body: bytes, what: str) -> dict:
 
 
 def create_payload(tei_key: str, cloud: str) -> dict:
-    # 不指定 dataCenterIds、不掛 volume：實測任一個都讓 Community 的 4090 常回沒有機器。
+    # 不指定 dataCenterIds、不掛 volume：實測任一個都讓 4090 常回沒有機器。
     return {
         "name": POD_NAME,
         "image": TEI_IMAGE,
@@ -204,12 +228,15 @@ def create_pod(api: RunPod, tei_key: str, cloud: str, *, attempts: int, wait: fl
                 console.say(f"  {cloud} 目前沒有 {GPU_ID}（第 {n}/{attempts} 次），{wait:g} 秒後重試")
                 sleep(wait)
                 continue
-            hint = "過幾分鐘再跑一次"
-            if cloud == "COMMUNITY":
-                hint += "；要改用 Secure Cloud（較貴）請自行加 --cloud SECURE"
+            other = "SECURE" if cloud == "COMMUNITY" else "COMMUNITY"
+            hint = f"過幾分鐘再跑一次；要換雲別請自行加 --cloud {other}"
             raise RecreateError(f"試了 {attempts} 次，{cloud} 都沒有 {GPU_ID} 可用。沒有建立任何 Pod。{hint}。")
         raise RecreateError(f"建立 Pod 失敗（HTTP {status}）：{detail}")
     raise RecreateError("建立 Pod 失敗")  # attempts < 1
+
+
+def pod_state(pod: dict) -> str:
+    return str(pod.get("status") or pod.get("desiredStatus") or "?").upper()
 
 
 def valid_pod_id(value) -> bool:
@@ -350,7 +377,7 @@ def ec2_steps(host: str, ec2_dir: str, readyz_url: str, url: str) -> list[tuple[
     ssh = ["ssh", "-o", "BatchMode=yes", host]
     replace = f"python3 - --_replace-env {shlex.quote(env_file)} --_url {shlex.quote(url)}"
     return [
-        (f"把 {host}:{env_file} 的 {ENV_KEY} 換成 {url}（先備份、只動那一行）", [*ssh, replace], True),
+        (f"把 {host}:{env_file} 的 {ENV_KEY} 換成 {url or '（空）'}（先備份、只動那一行）", [*ssh, replace], True),
         (f"重啟 {host} 的 {WEB_UNIT}", [*ssh, f"sudo systemctl restart {WEB_UNIT}"], False),
         (f"等 {host} 的 {readyz_url} 回 200", [*ssh, f"curl -fsS -m 10 -o /dev/null {shlex.quote(readyz_url)}"], False),
     ]
@@ -424,8 +451,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--yes", action="store_true", help="--apply ec2 真的執行；沒有這個旗標只印計畫，連 Pod 都不建")
     p.add_argument("--pod-id", metavar="POD_ID", help=f"沿用已建好的 Pod（名稱須為 {POD_NAME}），不新建；照樣驗證")
     p.add_argument("--delete-old", metavar="POD_ID", help=f"新 Pod 接好後刪除這個舊 Pod；名稱不是 {POD_NAME} 就拒絕")
-    p.add_argument("--cloud", choices=("COMMUNITY", "SECURE"), default="COMMUNITY",
-                   help="RunPod 的雲別（預設 COMMUNITY；沒機器時不會自動改用 SECURE）")
+    p.add_argument("--cloud", choices=("COMMUNITY", "SECURE"), default="SECURE",
+                   help="RunPod 的雲別（預設 SECURE；沒機器時不會自動換雲別）")
     p.add_argument("--runpod-key-file", default=DEFAULT_RUNPOD_KEY_FILE, metavar="PATH",
                    help=f"RunPod 帳號金鑰檔（預設 {DEFAULT_RUNPOD_KEY_FILE}）")
     p.add_argument("--tei-key-file", default=DEFAULT_TEI_KEY_FILE, metavar="PATH",
@@ -451,7 +478,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _remote_replace(env_file: str, url: str | None) -> int:
-    if not url:
+    if url is None:  # 空字串合法：清空＝改回本機 CPU
         print("--_replace-env 需要 --_url", file=sys.stderr)
         return 2
     try:
@@ -460,9 +487,9 @@ def _remote_replace(env_file: str, url: str | None) -> int:
         print(str(e), file=sys.stderr)
         return 1
     if backup is None:
-        print(f"{env_file} 的 {ENV_KEY} 已經是這個網址，沒有改。")
+        print(f"{env_file} 的 {ENV_KEY} 已經是這個值，沒有改。")
     else:
-        print(f"{env_file} 的 {ENV_KEY} 已由 {old or '（空）'} 換成 {url}（備份：{backup}）")
+        print(f"{env_file} 的 {ENV_KEY} 已由 {old or '（空）'} 換成 {url or '（空）'}（備份：{backup}）")
     return 0
 
 

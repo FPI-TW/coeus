@@ -289,7 +289,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' -H 'Content-Type: application/json' \
 
 app 端：web 啟動日誌沒有上面兩種 `remote rerank …` 訊息，問一題之後日誌沒有 `rerank failed`，TEI 的 `/metrics` 裡 `te_request_count` 有增加。
 
-### Pod 不見時的重建
+### Pod 的建立、停止與重建
 
 RunPod 的 Pod 被回收或刪除後不會回來：要建一個新的，而對外網址帶 Pod id，所以 `RERANK_REMOTE_URL` 也要跟著換、web 要重啟。
 
@@ -302,7 +302,7 @@ curl -sS -X POST https://api.runpod.io/v2/pods \
        "image": "ghcr.io/huggingface/text-embeddings-inference:89-1.10.0",
        "cmd": ["--model-id", "BAAI/bge-reranker-v2-m3", "--dtype", "float32", "--max-client-batch-size", "64"],
        "env": {"API_KEY": "<TEI 的 API_KEY>"},
-       "cloud": "COMMUNITY",
+       "cloud": "SECURE",
        "gpu": {"id": "NVIDIA GeForce RTX 4090", "count": 1},
        "disk": 30,
        "ports": ["80/http"]}'
@@ -310,41 +310,50 @@ curl -sS -X POST https://api.runpod.io/v2/pods \
 
 - 回應的 `id` 就是新網址裡的 Pod id（`https://<pod-id>-80.proxy.runpod.net`）。回應的 `env` 帶著 TEI 的 `API_KEY`，不要整份貼進日誌或工單。
 - `API_KEY` 沿用原來的值，app 端的 `RERANK_REMOTE_API_KEY` 就不用改。
-- Community Cloud 的 RTX 4090 在指定機房（`dataCenterIds`）或掛 volume 時常回 400 `There are no longer any instances available…`，所以上面兩者都不帶：權重每次重建都重新下載（約 2.3 GB），`/health` 要幾分鐘才回 200。不指定時偶爾也會回同一個 400，隔幾秒重試即可；一直沒有再考慮 `"cloud": "SECURE"`（單價較高）。
-- 停止是 `POST /v2/pods/<pod-id>/action`（本體 `{"action":"stop"}`），刪除是 `DELETE /v2/pods/<pod-id>`。停止只釋出 GPU、保留磁碟；不用的 Pod 直接刪。
-- 新 Pod 起來後照「驗證」一節確認，再改 `RERANK_REMOTE_URL` 並重啟 web。
+- `"cloud"` 是 `SECURE` 或 `COMMUNITY`（單價較低，Pod 隨時可能被回收）。RTX 4090 在指定機房（`dataCenterIds`）或掛 volume 時常回 400 `There are no longer any instances available…`，所以上面兩者都不帶：權重每次新建都重新下載（約 2.3 GB），`/health` 要幾分鐘才回 200。不指定時偶爾也會回同一個 400，隔幾秒重試即可。
+- 停止與啟動是 `POST /v2/pods/<pod-id>/action`（本體 `{"action":"stop"}`／`{"action":"start"}`），刪除是 `DELETE /v2/pods/<pod-id>`。停止只釋出 GPU、保留磁碟，網址不變；停著的 Pod 要啟動時，原來那台機器的 GPU 已被租走會回 400（`not enough free GPUs on the host machine`），這時只能新建一台。
+- Pod 起來後照「驗證」一節確認，再改 `RERANK_REMOTE_URL` 並重啟 web。不用遠端時把 `RERANK_REMOTE_URL` 清空並重啟 web，再停 Pod。
 
 <!-- export-omit:begin -->
-廷豐兩台主機用 `scripts/recreate_rerank_pod.py` 做完上面整件事。它在辦公室主機由人執行（RunPod 的帳號金鑰只放這台，EC2 上沒有），只用標準庫：
+#### 廷豐兩台主機：平常關，展示時開
+
+遠端 rerank 只在展示時開。辦公室主機（測試環境）與 EC2（正式環境）共用同一台 Secure Cloud 的 Pod（RTX 4090）；平常 Pod 停著、兩個環境的 `RERANK_REMOTE_URL` 是空的（web 走本機 CPU，探針回 `3`＝不適用、不告警）。開與關用 `scripts/rerank_pod.py`，在辦公室主機的終端機由人執行（RunPod 的帳號金鑰只放這台，EC2 上沒有；測試環境的 web 重啟由腳本呼叫 `sudo`，密碼在終端機輸入）：
 
 ```bash
-# 建 Pod、等 /health、驗 /info 與 401，接回測試環境；印出的 sudo systemctl restart 要自己跑
-uv run python scripts/recreate_rerank_pod.py --apply test
+# 現況：Pod（id、雲別、狀態、每小時成本）、兩個環境的 RERANK_REMOTE_URL、/health。唯讀
+uv run python scripts/rerank_pod.py status
 
-# 同一個 Pod 接到 EC2：先看計畫（不加 --yes 什麼都不做），確認後加 --yes
-uv run python scripts/recreate_rerank_pod.py --pod-id <pod-id> --apply ec2
-uv run python scripts/recreate_rerank_pod.py --pod-id <pod-id> --apply ec2 --yes
+# 展示前：先看計畫（目標含 ec2 而沒有 --yes 什麼都不做），確認後加 --yes
+uv run python scripts/rerank_pod.py on
+uv run python scripts/rerank_pod.py on --yes
 
-# 兩個環境都接好後刪掉舊的（已被 RunPod 回收的 Pod 會略過）
-uv run python scripts/recreate_rerank_pod.py --pod-id <pod-id> --delete-old <舊 pod-id>
+# 展示後
+uv run python scripts/rerank_pod.py off --yes
 ```
+
+| 子命令 | 作用 |
+|---|---|
+| `on` | 找名稱是 `coeus-rerank-tei` 的 Pod：在跑就沿用；停著就啟動，啟動不了（那台機器的 GPU 被租走）就新建一台，新的驗證通過後刪掉舊的；沒有就新建。等 `/health`、驗 `/info` 與不帶金鑰的 `/rerank` 回 401，再把網址寫進目標環境的 `.env`、重啟 web、等 `/readyz`。Pod 被刪掉或回收時也是跑它 |
+| `off` | 把目標環境的 `RERANK_REMOTE_URL` 清空、重啟 web、等 `/readyz`，再停止 Pod。先清環境再停 Pod，web 沒有指著一台停掉的 Pod 的時段。只關其中一個環境（`--targets`）而另一個還指向這台 Pod 時，Pod 不停 |
+| `status` | 印出 Pod、兩個環境 `.env` 的 `RERANK_REMOTE_URL`、每個網址的 `/health`。不改任何東西 |
 
 | 旗標 | 作用 |
 |---|---|
-| （不帶 `--apply`） | 建 Pod、驗證、印出網址與接回去的指令，不改任何環境 |
-| `--apply test` | 改辦公室主機部署目錄 `.env` 的 `RERANK_REMOTE_URL`（`--test-env-file`，預設 `~/projects/report-mark/.env`）：先備份成 `.env.bak-rerank-<時間>`、原子寫入、只動那一行。腳本不 sudo，重啟指令印出來由人執行 |
-| `--apply ec2` | 經 `ssh report-research-staging`（`--ec2-host`）對 `/home/ubuntu/report-mark/.env`（`--ec2-dir`）做同樣的替換，`sudo systemctl restart report-mark-web.service`，再等 `http://127.0.0.1:8097/readyz`（`--ec2-readyz-url`、`--readyz-timeout`，預設 300 秒）。**要 `--yes`**；沒有就只印計畫，連 Pod 都不建 |
-| `--pod-id <id>` | 沿用已建好的 Pod、不新建，照樣驗證；名稱不是 `coeus-rerank-tei` 就拒絕 |
-| `--delete-old <id>` | 新 Pod 驗證並接好之後刪掉舊 Pod。建新 Pod 之前先查名稱，不是 `coeus-rerank-tei` 就拒絕、什麼都不做；新 Pod 失敗時舊的不刪 |
-| `--cloud SECURE` | 改用 Secure Cloud。Community 沒有機器時腳本重試 `--create-attempts` 次（預設 6，間隔 `--create-retry-wait` 8 秒）後退出，不會自己改雲別 |
-| `--runpod-key-file`、`--tei-key-file` | 金鑰檔，預設 `~/.config/report-mark/runpod-api.key` 與 `~/.config/report-mark/runpod-tei.key`。金鑰不經 argv、不印出 |
-| `--health-timeout` | 等 `/health` 的上限，預設 1200 秒 |
+| `--targets test,ec2` | 要改的環境（預設兩個）。`test`＝辦公室主機部署目錄的 `.env`（`--test-env-file`，預設 `~/projects/report-mark/.env`）；`ec2`＝經 `ssh report-research-staging`（`--ec2-host`）改 `/home/ubuntu/report-mark/.env`（`--ec2-dir`） |
+| `--yes` | 目標含 `ec2` 時**必須**有；沒有就只印計畫，不連 RunPod、不連 EC2、不改測試環境。`--targets test` 不需要 |
+| `--no-restart` | 只改 `.env`、印出重啟指令，不重啟 web（web 啟動時才讀設定，重啟前不生效） |
+| `--pod-id <id>` | 帳號裡有多台 `coeus-rerank-tei` 時指定用哪一台。沒有指定時腳本列出它們並拒絕，什麼都不改；名稱不是 `coeus-rerank-tei` 的 Pod 一律不碰 |
+| `--cloud COMMUNITY` | `on` 新建 Pod 時的雲別，預設 `SECURE`。沒有機器時重試 `--create-attempts` 次（預設 6，間隔 `--create-retry-wait` 8 秒）後退出，不會自己換雲別 |
+| `--runpod-key-file`、`--tei-key-file` | 金鑰檔，預設 `~/.config/report-mark/runpod-api.key` 與 `~/.config/report-mark/runpod-tei.key`。金鑰不經 argv、不印出；`off` 與 `status` 不需要 TEI 金鑰 |
+| `--health-timeout`、`--readyz-timeout` | 等 TEI `/health`（預設 1200 秒）與重啟後等 `/readyz`（預設 300 秒）的上限 |
 
-- `runpod-tei.key` 的內容要與兩個環境 `.env` 的 `RERANK_REMOTE_API_KEY` 相同：腳本只換網址，不碰金鑰那一行。
-- `.env` 裡要已經有一行 `RERANK_REMOTE_URL=`（不含註解掉的）；沒有或有兩行以上時腳本拒絕修改。
-- 驗證失敗（`/health` 逾時、`/info` 的模型不符、不帶金鑰的 `/rerank` 不是 401）時不改任何環境，新 Pod 留著並持續計費：只是起得慢就以 `--pod-id` 再跑一次，不要了就刪掉。
-- EC2 的步驟中途失敗時訊息會說停在哪一步（`.env` 沒換、換了但沒重啟、重啟後 `/readyz` 沒過）；web 重啟期間問答中斷，約一分鐘。
-- 接好之後 web 的啟動日誌不應有 `remote rerank serves …` 或 `remote rerank unreachable at warmup`。
+- 開與關都冪等：環境的 `RERANK_REMOTE_URL` 已經是目標值就不寫、不備份、不重啟；Pod 已經在跑（或已經停了）就不再啟動（或停止）。
+- `.env` 的改法：先備份成 `.env.bak-rerank-<時間>`、原子寫入、只動 `RERANK_REMOTE_URL` 那一行。`.env` 裡要已經有這一行（不含註解掉的，值可以是空的）；沒有或有兩行以上時腳本拒絕修改。`RERANK_REMOTE_API_KEY` 那一行腳本不碰，平常關著時留著：`runpod-tei.key` 的內容要與它相同。
+- 任一步失敗就停，並印出 Pod 與兩個環境當下的實際狀態。`on` 的 Pod 驗證沒過（`/health` 逾時、`/info` 的模型不符、不帶金鑰的 `/rerank` 不是 401）時不改任何環境，本次新建的 Pod 會刪掉、本次啟動的會停回去。環境改到一半失敗（例如測試環境改了、EC2 連不上）時，修好原因後再跑一次同一個指令，已經改好的那一邊會略過。
+- web 重啟期間問答中斷，約一分鐘。接好之後 web 的啟動日誌不應有 `remote rerank serves …` 或 `remote rerank unreachable at warmup`。
+- 停著的 Pod 只收磁碟的費用；`on` 新建的 Pod 要重新下載權重，`/health` 要幾分鐘才回 200。
+
+`scripts/recreate_rerank_pod.py` 是同一組函式的單步版本：只建一台新 Pod 並驗證（預設 Secure Cloud），`--apply test` 或 `--apply ec2 --yes` 接到單一環境，`--pod-id` 沿用已建好的 Pod，`--delete-old <id>` 在新的接好後刪掉舊的。它不重啟測試環境的 web（印出指令），也不停止 Pod。
 <!-- export-omit:end -->
 
 ## 對外入口
