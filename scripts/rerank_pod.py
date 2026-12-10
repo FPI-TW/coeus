@@ -191,7 +191,8 @@ def pod_cloud(pod: dict) -> str:
 
 
 def pod_cost(pod: dict) -> str:
-    for key in ("adjustedCostPerHr", "costPerHr"):
+    # REST v2 的 `GET /v2/pods` 回的每小時成本欄位是 `cost`；其餘兩個是備援
+    for key in ("cost", "adjustedCostPerHr", "costPerHr"):
         value = pod.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             return f"${value:g}/hr"
