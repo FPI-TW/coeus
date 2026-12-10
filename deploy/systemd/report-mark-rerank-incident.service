@@ -25,7 +25,7 @@ Environment=INCIDENT_MONITOR_COMPONENT=rerank_monitor
 # **狀態目錄必須與其他組分開**：`handler.lock` 與 `probe_observation.state` 是固定檔名，
 # 共用目錄會讓實例互相覆寫觀測快取。
 Environment=INCIDENT_STATE_DIR=/home/kashionz/projects/report-mark/data/.incidents-rerank
-# 探針 OnBootSec=5min，開機後的合理空窗 300 + 60（探針最壞耗時）≈ 360，取 480（同邊緣、安全、來源那幾組）。
+# 探針在偶數分鐘的 :00、事件處理在奇數分鐘的 :30 觸發（兩支 timer 都是 OnCalendar）。timer 啟用後最晚 120 + 10（AccuracySec）+ 60（探針最壞耗時）＝ 190 秒有第一筆觀測；取 480（同邊緣、安全、來源那幾組）。
 Environment=INCIDENT_BOOTSTRAP_SECONDS=480
 # **不設 INCIDENT_HOLD_EXIT_CODES**：探針的 exit 3＝不適用（RERANK_REMOTE_URL 清空＝這台不再用遠端 rerank），
 # 沿用 handler 預設把 3 當健康。進行中的事件在停用遠端 rerank 之後應該結案，而不是永遠提醒下去。
