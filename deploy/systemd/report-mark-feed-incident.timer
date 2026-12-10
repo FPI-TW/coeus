@@ -2,9 +2,12 @@
 Description=每 2 分鐘消費來源探針結果（去重、提醒、恢復判定）
 
 [Timer]
-# 比探針晚一分鐘起步：探針 OnBootSec=5min，這裡 6min，讓第一輪消費時已經有一次真實觀測可讀。
-OnBootSec=6min
-OnUnitActiveSec=2min
+# 奇數分鐘的 :50＝探針（report-mark-feed-health.timer，偶數分鐘的 :20）觸發後 90 秒。探針最晚在
+# 偶數分鐘的 :20 後 AccuracySec(10)＋TimeoutStartSec(60)＝70 秒結束，所以這裡觸發時探針一定已經跑完（還有 20 秒）、
+# 讀到的是剛完成的那一筆；自己最晚 10 秒內啟動，離下一輪探針還有 20 秒。
+# **刻意用牆上時鐘（OnCalendar）**：相位不隨 timer 何時啟用而變（理由見 report-mark-feed-health.timer）。
+OnCalendar=*-*-* *:01/2:50
+# **刻意不設 Persistent=true 與 RandomizedDelaySec**：補跑一輪舊的消費沒有意義；抖動會吃掉上面算好的間距。
 AccuracySec=10s
 
 [Install]

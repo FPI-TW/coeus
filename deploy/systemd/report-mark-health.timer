@@ -2,18 +2,18 @@
 Description=每 2 分鐘探測應用層健康（本機 /healthz）
 
 [Timer]
-# 開機後給整個堆疊（WSL／Docker／DB／web 暖機）穩定的時間再開始探測。
-OnBootSec=2min
-OnUnitActiveSec=2min
-# **刻意與同目錄三支日排程不同：不設 Persistent=true。**
-# 錯過的健康檢查沒有補跑價值——健康是「此刻」的性質，不是待辦事項。
-# 而且 Persistent=true 會在開機瞬間立刻補跑一次，那正是最容易誤報的時刻。
-#
-# **刻意不設 RandomizedDelaySec。** 同目錄三支設它是為了錯開日排程的尖峰；
-# 對 2 分鐘的探針而言抖動只會讓偵測延遲變得不可預測，沒有換到任何東西。
-#
-# AccuracySec 預設是 1 分鐘，對 2 分鐘的週期而言漂移過大（可能變成 2~3 分鐘）。
-AccuracySec=10s
+# 偶數分鐘的 :03。
+# **刻意用牆上時鐘（OnCalendar），不用 OnBootSec／OnUnitActiveSec**：後者的相位取決於 timer 何時被啟用，
+# 探針與事件處理一起 `enable --now`／`restart` 就會同相位——探針還在跑時事件處理只讀得到「執行中」，
+# 觀測永遠不更新（監控失明）。
+# 事件處理（report-mark-incident.timer）固定在奇數分鐘的 :48，兩者的相位與安裝、重啟的時間點無關。
+# 各組探針的秒數彼此錯開，不擠在同一秒。改這裡要連那一支一起看（tests/test_deploy_units.py 守間距）。
+OnCalendar=*-*-* *:00/2:03
+# **刻意不設 Persistent=true**：錯過的探測沒有補跑價值——狀態是「此刻」的性質，不是待辦事項。
+# **刻意不設 RandomizedDelaySec**：抖動只會讓偵測延遲不可預測，還會吃掉與事件處理之間算好的間距。
+# AccuracySec=1s（不是其他探針的 10s）：這支探針的 TimeoutStartSec 是 90 秒，10 秒的觸發誤差會讓
+# 「探針最晚結束 → 事件處理 → 下一輪探針」在 120 秒的週期裡排不進兩段各 10 秒以上的間距。
+AccuracySec=1s
 
 [Install]
 WantedBy=timers.target

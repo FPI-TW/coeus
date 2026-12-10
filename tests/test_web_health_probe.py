@@ -706,12 +706,12 @@ class SystemdContractTests(unittest.TestCase):
     def test_timeout_is_strictly_below_timer_interval(self):
         """必須是**嚴格**小於：取等號會讓逾時的那一輪正好撞上下一次觸發。"""
         timeout = int(_directives(SERVICE, "TimeoutStartSec")[0])
-        interval = _directives(TIMER, "OnUnitActiveSec")[0]
-        seconds = int(re.match(r"(\d+)min", interval).group(1)) * 60
+        step = re.fullmatch(r"\*-\*-\* \*:\d{2}/(\d+):\d{2}", _directives(TIMER, "OnCalendar")[0]).group(1)
+        seconds = int(step) * 60
         self.assertLess(timeout, seconds, "單次執行的上限必須嚴格小於觸發間隔，否則會疊輪")
 
     def test_timer_interval_is_two_minutes(self):
-        self.assertEqual(_directives(TIMER, "OnUnitActiveSec"), ["2min"])
+        self.assertRegex(_directives(TIMER, "OnCalendar")[0], r"\*-\*-\* \*:00/2:\d{2}")
 
     def test_timer_is_not_persistent(self):
         """錯過的健康檢查沒有補跑價值；Persistent=true 還會在開機瞬間誤報。"""

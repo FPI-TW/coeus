@@ -24,7 +24,7 @@ Environment=INCIDENT_MONITOR_COMPONENT=feed_monitor
 # **狀態目錄必須與其他組分開**：`handler.lock` 與 `probe_observation.state` 是固定檔名，
 # 共用目錄會讓實例互相覆寫觀測快取。
 Environment=INCIDENT_STATE_DIR=/home/kashionz/projects/report-mark/data/.incidents-feed
-# 探針 OnBootSec=5min，開機後的合理空窗 300 + 60（探針最壞耗時）≈ 360，取 480（同邊緣、安全那兩組）。
+# 探針在偶數分鐘的 :20、事件處理在奇數分鐘的 :50 觸發（兩支 timer 都是 OnCalendar）。timer 啟用後最晚 120 + 10（AccuracySec）+ 60（探針最壞耗時）＝ 190 秒有第一筆觀測；取 480，留餘裕。
 Environment=INCIDENT_BOOTSTRAP_SECONDS=480
 # **探針的 exit 3 是 hold（不開也不關），不是健康。** 3＝判不出來（web 連不上、端點不存在、R2 讀不到）。
 # handler 預設把 3 當健康（web 探針的 3 是啟動寬限）；沿用那個語意會讓進行中的來源事件在 web 重啟或 R2 抖動那一輪被

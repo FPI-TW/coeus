@@ -170,7 +170,7 @@ class SecurityUnitTests(unittest.TestCase):
         timeout = int(_directives(SERVICE, "TimeoutStartSec")[0])
         self.assertGreater(timeout, 2 * 10 + 10)
         self.assertLess(timeout, 120)
-        self.assertEqual(_directives(TIMER, "OnUnitActiveSec"), ["2min"])
+        self.assertRegex(_directives(TIMER, "OnCalendar")[0], r"\*-\*-\* \*:00/2:\d{2}")  # 每 2 分鐘
         self.assertEqual(_directives(TIMER, "Persistent"), [])
 
     def test_probe_service_path_has_no_python_tooling(self):
@@ -189,7 +189,7 @@ class SecurityUnitTests(unittest.TestCase):
         self.assertIn("incident_handler.sh", _directives(INCIDENT_SERVICE, "ExecStart")[0])
         self.assertEqual(_directives(INCIDENT_SERVICE, "OnFailure"), [])
         self.assertIn("-/etc/report-mark/alert.env", _directives(INCIDENT_SERVICE, "EnvironmentFile"))
-        self.assertEqual(_directives(INCIDENT_TIMER, "OnUnitActiveSec"), ["2min"])
+        self.assertRegex(_directives(INCIDENT_TIMER, "OnCalendar")[0], r"\*-\*-\* \*:01/2:\d{2}")  # 每 2 分鐘
 
 
 if __name__ == "__main__":

@@ -421,9 +421,9 @@ sudo systemctl disable --now report-mark-health.timer
 
 各有自己的狀態檔。**「監控瞎了」不得覆蓋或解除進行中的 web 事件**，反之亦然：訊號不可信時 handler 完全不碰 `web.state`，只在輸出裡標記 `action=skip incident=FIRING`——「我看不見了」不是「已經好了」，把它當成恢復會在真正的中斷中途送出 `RESOLVED`。**訊號缺席永遠不得被當成健康。**
 
-- **bootstrap 與失明的分界**：剛開機或剛 `enable` 時本來就還沒有觀測。以 **timer 進入 active 的時間**（`ActiveEnterTimestampMonotonic`）分辨，空窗上限 300 秒（`INCIDENT_BOOTSTRAP_SECONDS`；`OnBootSec` 120 ＋ `AccuracySec` 10 ＋ 探針 `TimeoutStartSec` 90 ＝ 220 秒，留餘裕）。
+- **bootstrap 與失明的分界**：剛開機或剛 `enable` 時本來就還沒有觀測。以 **timer 進入 active 的時間**（`ActiveEnterTimestampMonotonic`）分辨，空窗上限 300 秒（`INCIDENT_BOOTSTRAP_SECONDS`；timer 啟用後最晚 120 秒到下一個觸發點 ＋ `AccuracySec` 1 ＋ 探針 `TimeoutStartSec` 90 ＝ 211 秒有第一筆觀測，留餘裕）。
 - **`MONITOR_BLIND` 的解除需要一筆真正新鮮的觀測**，不是只看 timer `is-active`。
-- 探針的穩態間隔不是 120 秒：`OnUnitActiveSec` 從 service 進入 active 起算，加上 `AccuracySec=10s` 與探針自身耗時，實際約 125–140 秒。
+- 探針的間隔固定是 120 秒：觸發時間釘在牆上時鐘（`OnCalendar`），不隨探針自身耗時漂移（見下方「探針與事件處理的觸發時間」）。
 
 | 距上一筆觀測 | 判定 |
 |---|---|
@@ -445,7 +445,28 @@ sudo systemctl disable --now report-mark-health.timer
 | 執行中 ＋ 無任何快取 | 依 bootstrap 窗判 `bootstrap` 或 `monitor_blind` |
 | 快取的 `boot_id` 與本次開機不同 | **一律丟棄**，不跨開機沿用 |
 
-`in_flight` 期間不解除進行中的 monitor 事件。**不要調大 `INCIDENT_OBS_TRUST_SECONDS` 來消除誤報**：240 秒是由探針節奏推導的（一個週期上界 140 秒＋執行中 90 秒），調大只會讓真正的漏讀晚 1–2 分鐘才被發現。
+`in_flight` 期間不解除進行中的 monitor 事件。**不要調大 `INCIDENT_OBS_TRUST_SECONDS` 來消除誤報**：240 秒是由探針節奏推導的（一個週期 120 秒＋執行中上限 90 秒，留餘裕），調大只會讓真正的漏讀晚 1–2 分鐘才被發現。
+
+### 探針與事件處理的觸發時間
+
+每一組「探針＋事件處理」的兩支 timer 都釘在牆上時鐘（`OnCalendar`），週期 2 分鐘：探針在偶數分鐘、事件處理在奇數分鐘，各組探針的秒數彼此錯開。
+
+| 組 | 探針（偶數分鐘） | 事件處理（奇數分鐘） | `AccuracySec` | 探針 `TimeoutStartSec` |
+|---|---|---|---|---|
+| web（`report-mark-health`／`report-mark-incident`） | :03 | :48 | 1s | 90 |
+| container | :06 | :51 | 1s | 90 |
+| edge | :09 | :54 | 1s | 90 |
+| linebot | :12 | :57 | 1s | 90 |
+| host | :15 | :45 | 10s | 60 |
+| feed | :20 | :50 | 10s | 60 |
+| security | :25 | :55 | 10s | 60 |
+| rerank | :00 | :30 | 10s | 60 |
+
+探針最晚在名目時間後 `AccuracySec`＋`TimeoutStartSec` 秒結束，事件處理排在那之後至少 10 秒、自己最晚 `AccuracySec` 秒內啟動，離下一輪探針也至少 10 秒。所以事件處理每一輪讀到的都是剛跑完的那一筆，與兩支 timer 何時啟用、是否同時啟用、主機何時開機無關。`TimeoutStartSec` 是 90 秒的四組把 `AccuracySec` 收到 1 秒，120 秒的週期才排得進這兩段間距。`tests/test_deploy_units.py` 對每一組守這個間距；改任一支的時間、`AccuracySec` 或探針的 `TimeoutStartSec` 要連同組的另一支一起看。
+
+timer 不等開機後的暖機：開機後下一個偶數分鐘就跑第一輪探針。web 探針有啟動寬限（`HEALTH_GRACE`，退出碼 `3`），web 還連不上時 feed、security 探針回 `3`（hold）；其餘探針沒有開機寬限，被探的東西在第一輪之前還沒起來就會開事件，起來後送 RESOLVED。
+
+重新安裝（unit 檔有更新）時，`daemon-reload` 之後要 `systemctl restart` 這些 timer 才會換成新的排程——對已經在跑的 timer 再下一次 `enable --now` 不會重新載入。
 
 每一行輸出帶三個欄位，讓人一眼看出「現在在跑」與「上次結論」是兩件事；它們描述的是**本輪實際使用的那一筆觀測**，同一輪的 `web` 與 `monitor` 兩行必須一致（`tests/test_incident_handler.py` 釘住）：
 
