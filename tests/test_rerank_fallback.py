@@ -108,6 +108,7 @@ class _FallbackCase(unittest.TestCase):
             rerank_model=MODEL, rerank_remote_url=BASE, rerank_remote_api_key="",
             rerank_remote_failure_threshold=THRESHOLD,
             rerank_remote_retry_seconds=RETRY_SECONDS,
+            rerank_remote_timeout=10.0,
             rerank_fallback_candidates=FALLBACK_CANDIDATES,
         )
         self.clock = _Clock()
@@ -176,9 +177,9 @@ class RemoteHealthTests(_FallbackCase):
         self.assertEqual(report, {"backend": "local"})
         self.assertEqual(len(self.tei.requests), before)  # 重試間隔內不碰遠端
 
-    def test_failing_request_itself_fails_open_without_running_local(self):
-        self.fail_remote(THRESHOLD)  # 每一筆都斷言回同一個 list 物件
-        self.assertEqual(self.local.calls, [])  # 失敗的那幾筆沒有在同一筆裡改跑 CPU
+    def test_failing_request_over_local_limit_fails_open_without_running_local(self):
+        self.fail_remote(THRESHOLD)  # 每一筆（50 候選）都斷言回同一個 list 物件
+        self.assertEqual(self.local.calls, [])  # 超過本機上限的不在同一筆裡改跑 CPU
 
     def test_remote_failures_never_trip_the_permanent_breaker(self):
         self.fail_remote(THRESHOLD + 3)
@@ -191,12 +192,12 @@ class RemoteHealthTests(_FallbackCase):
             raise httpx.ConnectError("connection refused", request=request)
 
         self.remote._client = httpx.Client(transport=httpx.MockTransport(_boom))
-        out, scored = self.ask(3)
+        out, scored = self.ask(REMOTE_CANDIDATES)
         self.assertIs(out, scored)
         self.remote._client = httpx.Client(
             transport=httpx.MockTransport(lambda r: httpx.Response(200, json=[]))
         )
-        out, scored = self.ask(3)
+        out, scored = self.ask(REMOTE_CANDIDATES)
         self.assertIs(out, scored)
         self.assertTrue(rr._remote_down)
 

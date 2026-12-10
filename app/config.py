@@ -482,6 +482,7 @@ class Settings:
     # 遠端連續失敗幾次標記不可用、不可用期間隔幾秒試探一次、退回本機 CPU 時的候選數上限
     rerank_remote_failure_threshold: int
     rerank_remote_retry_seconds: float
+    rerank_remote_timeout: float
     rerank_fallback_candidates: int
     # trusted_market_data.py（M4a）
     trusted_data_enabled: bool
@@ -705,6 +706,8 @@ def _load() -> Settings:
         rerank_remote_api_key=os.getenv("RERANK_REMOTE_API_KEY", "").strip(),
         rerank_remote_failure_threshold=max(1, int(os.getenv("RERANK_REMOTE_FAILURE_THRESHOLD", "2"))),
         rerank_remote_retry_seconds=max(0.0, float(os.getenv("RERANK_REMOTE_RETRY_SECONDS", "60"))),
+        # 遠端單次請求（連線到讀完）的牆鐘上限；下限 0.1：0 會讓每個遠端請求立刻逾時
+        rerank_remote_timeout=max(0.1, float(os.getenv("RERANK_REMOTE_TIMEOUT", "10"))),
         # 下限 1：設成 0 會讓不可用期間完全沒有 rerank 請求，也就沒有請求去試探遠端、永遠不會恢復
         rerank_fallback_candidates=max(1, int(os.getenv("RERANK_FALLBACK_CANDIDATES", "16"))),
         trusted_data_enabled=_flag("TRUSTED_DATA_ENABLED", "1"),

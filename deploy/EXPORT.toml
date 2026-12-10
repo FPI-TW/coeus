@@ -275,6 +275,7 @@ include = [
   "tests/test_rerank.py",
   "tests/test_rerank_fallback.py",
   "tests/test_rerank_remote.py",
+  "tests/test_rerank_timeout.py",
   "tests/test_retrieval_cjk_fallback.py",
   "tests/test_retrieval_entitlement_sql.py",
   "tests/test_retrieval_pipeline.py",
