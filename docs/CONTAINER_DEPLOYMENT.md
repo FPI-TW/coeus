@@ -261,7 +261,7 @@ RERANK_REMOTE_URL=https://<TEI 的網址>
 RERANK_REMOTE_API_KEY=<TEI 的 API_KEY>
 ```
 
-`RERANK_REMOTE_URL` 不含 `/rerank`。留空（預設）就是本機 CPU。`ASK_RERANK_ENABLED`、`ASK_RERANK_CANDIDATES`、`ASK_RERANK_TIMEOUT` 兩種模式共用。
+`RERANK_REMOTE_URL` 不含 `/rerank`。留空（預設）就是本機 CPU。`ASK_RERANK_ENABLED`、`ASK_RERANK_TIMEOUT` 兩種模式共用；`ASK_RERANK_CANDIDATES` 只在遠端可用時照用，由本機 CPU 打分時（本機模式或遠端不可用）上限是 `RERANK_FALLBACK_CANDIDATES`。
 
 `RERANK_REMOTE_TIMEOUT`（秒，預設 10）是遠端單次請求從連線到讀完回應的上限，實際值再與該題剩餘的 `ASK_RERANK_TIMEOUT` 取小；逾時算一次遠端失敗。
 
