@@ -59,7 +59,8 @@ FAILURE_HINT="${INCIDENT_FAILURE_HINT:-}"
 # 為什麼需要：邊緣探針的 exit 3＝「對外失敗，但本機 origin 也壞了」，那是 web 元件的
 # 事件，邊緣這一組判不出邊緣層本身好不好。若沿用 web 探針「3＝寬限＝健康」的語意，
 # 進行中的 edge 事件會在 web 重啟那一輪被 RESOLVED 關掉並刪掉狀態檔——送出一則不實的
-# 「已恢復」。web 與 LineBot 兩組不設這個旋鈕，行為不變（3 仍視為健康）。
+# 「已恢復」。edge、linebot、container、host、feed、security 各組的 incident unit 都設 3
+# （開機寬限內的探測失敗也回 3，同樣是 hold）；web 與 rerank 兩組不設，3 仍視為健康。
 # 非數字的項目一律忽略（與其他旋鈕同樣 fail-open：寫錯不得讓 handler 死掉）。
 HOLD_EXIT_CODES=" "
 IFS=$', \t\n' read -r -a _hold_items <<< "${INCIDENT_HOLD_EXIT_CODES:-}" || true
@@ -70,13 +71,13 @@ done
 unset _c _hold_items
 
 # ── 門檻：全部由 2026-08-19 的生產實測校準，不是猜的 ──────────────────────
-# P4 的穩態間隔**不是 120 秒**。OnUnitActiveSec 從 service 進入 active 起算，
-# 加上 AccuracySec=10s 的抖動與探針自身耗時，T0 之後連續 9 個間隔實測為
-# 125/132/136/134/135/135/126/126/134（min 125、max 136、mean 131.4）。
-# 把「正常」定成 120 會讓每一輪都看起來遲到。
+# P4 的觸發週期是 120 秒：成對的探針與事件處理 timer 都是 OnCalendar 固定相位
+# （探針在偶數分鐘、事件處理在奇數分鐘，各組秒數錯開；見 deploy/systemd/*.timer），
+# 相位不隨 timer 何時啟用而變。觸發誤差是 AccuracySec（1 或 10 秒），兩筆觀測
+# **完成時間**的間隔另隨探針自身耗時浮動（上限 TimeoutStartSec，60 或 90 秒）。
 STALE_SECONDS="${INCIDENT_STALE_SECONDS:-420}"          # ≈3 個週期沒有新結果＝不只是抖動
 BLIND_CRITICAL_SECONDS="${INCIDENT_BLIND_CRITICAL_SECONDS:-900}"  # ≈7 個週期＝升級 CRITICAL
-# 開機／剛 enable 後的合理空窗：OnBootSec(120) ＋ AccuracySec(10) ＋
+# 開機／剛 enable 後的合理空窗：到下一個 OnCalendar 觸發點最晚 120 ＋ AccuracySec(10) ＋
 # 探針最壞耗時 TimeoutStartSec(90) ＝ 220s。取 300s＝36% 餘裕，且遠低於 STALE。
 # **刻意不沿用初版的 600s**：那個值是在還沒有任何實測分布時訂的。
 BOOTSTRAP_SECONDS="${INCIDENT_BOOTSTRAP_SECONDS:-300}"
@@ -88,7 +89,7 @@ BOOTSTRAP_SECONDS="${INCIDENT_BOOTSTRAP_SECONDS:-300}"
 # 取 120s ＝ 90s ＋ 33% 餘裕。
 PROBE_MAX_INFLIGHT="${INCIDENT_PROBE_MAX_INFLIGHT:-120}"
 # **上一筆已完成的觀測可以被信任多久。** 這不是「過期」門檻，是「有沒有漏讀」門檻：
-# P4 每 ~130s 完成一輪（OnUnitActiveSec=2min ＋ AccuracySec=10s，實測 125–138s），
+# P4 每 120s 觸發一輪（OnCalendar 固定相位；完成時間再加 AccuracySec 與探針耗時），
 # 若 P5 每輪都讀得到，快取最多只會有「一個週期 ＋ 當前執行中」這麼舊：
 #   140s（一個週期上界）＋ 90s（unit TimeoutStartSec）＝ 230s → 取 240s。
 # 超過就代表 **P4 至少完成過一輪而 P5 沒讀到**——那時不能再說「上次是好的」，
