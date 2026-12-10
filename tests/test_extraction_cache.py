@@ -37,6 +37,17 @@ class RecordTests(unittest.TestCase):
             self.assertEqual(back["blocks"][1], ["table", 1, 7, 16])
             self.assertEqual(back["source"], "kgi")
             self.assertEqual(back["version"], cache.RECORD_VERSION)
+            self.assertEqual(back["figures"], [], "沒有 figures 屬性的結果寫成空 list")
+
+    def test_figures_round_trip(self):
+        with tempfile.TemporaryDirectory() as d:
+            meta = SimpleNamespace(
+                is_admin=False, stock_code=None, company_name=None, report_date=None, report_type=None
+            )
+            fig = (2, "【圖表】圖3\n2021：8、3")
+            rec = cache.record_from_result(_res(figures=(fig,)), Path("/x/y.pdf"), meta, "kgi")
+            cache.write_record(rec, Path(d))
+            self.assertEqual(cache.read_record("a" * 64, Path(d))["figures"], [[2, "【圖表】圖3\n2021：8、3"]])
 
     def test_iter_is_sorted_and_flags_unreadable(self):
         with tempfile.TemporaryDirectory() as d:

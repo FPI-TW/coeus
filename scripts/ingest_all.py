@@ -22,7 +22,7 @@ from sqlalchemy import text as sql_text  # noqa: E402
 
 from app.profile import get_profile  # noqa: E402
 from app.services.boilerplate import strip_boilerplate  # noqa: E402
-from app.services.chunk import chunk_text  # noqa: E402
+from app.services.chunk import chunk_document  # noqa: E402
 from app.services.db import SessionFactory, relax_statement_timeout  # noqa: E402
 from app.services.doc_types import ingest_gate  # noqa: E402
 from app.services.embed import embed_texts  # noqa: E402
@@ -134,7 +134,10 @@ async def main(limit: int | None, batch_size: int) -> None:
                 # 否則含 \x00 的 PDF 會在 upsert 時拋 UTF8 編碼錯誤而永久失敗。
                 raw_text = (rec.get("text") or "").replace("\x00", "")
                 # 樣板段落只從要切塊的文字拿掉，full_text 不動（app/services/boilerplate.py）。
-                chunks = chunk_text(strip_boilerplate(clean_extracted(raw_text), rec.get("source"))[0])
+                # 圖表區塊不在全文裡，切成自己的片段接在正文片段之後（docs/EXTRACTION.md §13）。
+                chunks = chunk_document(
+                    strip_boilerplate(clean_extracted(raw_text), rec.get("source"))[0], rec.get("figures") or ()
+                )
                 if not chunks:
                     stats["skip_scanned"] += 1
                     await upsert_extraction_log(session, _log_row(rec, "scanned"))

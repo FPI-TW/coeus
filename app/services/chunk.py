@@ -1,4 +1,5 @@
-"""文字分塊：盡量在段落邊界切，固定大小 + 重疊；markdown 表格依列切、每塊帶表頭、不套 overlap。
+"""文字分塊：盡量在段落邊界切，固定大小 + 重疊；markdown 表格依列切、每塊帶表頭、不套 overlap；
+圖表區塊一張圖一塊、接在正文片段之後。
 
 ## 表格為什麼要特別處理（v4，docs/EXTRACTION.md §10 診斷 #6）
 
@@ -12,11 +13,19 @@
 比沒有 overlap 更糟）。散文之間的 overlap 合併維持原樣（`reading/anchor.py` 的 head-drop
 補償依賴它，`tests/test_chunk.py` 釘住）。判定用內容不用版面索引：入庫時切的是
 `clean_extracted` 之後的正典文字，區塊索引是對原始序列化字串算的，兩者位移對不上。
+
+## 圖表區塊（docs/EXTRACTION.md §13）
+
+版面層另外產出的圖表區塊（圖說＋圖例＋資料標籤）**不在 `full_text` 裡**，所以不經
+`chunk_text`：`chunk_figures` 把每張圖切成自己的片段，`chunk_document` 把它們接在正文片段
+**之後**。接在後面有兩個理由：正文片段的內容與 `chunk_index` 和沒有圖表時完全一樣；既有研報
+補圖表片段時只要往後追加，不必重切重嵌正文。
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 
 CHUNK_SIZE = 600
 CHUNK_OVERLAP = 80
@@ -107,3 +116,39 @@ def chunk_text(
         chunks = merged
 
     return [c.strip() for c in chunks if c.strip()]
+
+
+def chunk_figures(figures: Iterable[str | tuple | list], size: int = CHUNK_SIZE) -> list[str]:
+    """圖表區塊 → 片段。一張圖一塊、不套 overlap；超過 size 的依行切，每塊重複首行（圖說）。
+
+    `figures` 的元素是區塊文字，或 `(page_no, 文字)`（`ExtractResult.figures`／快取的形狀）。
+    不做 `clean_extracted`：它會把 CJK 之間的換行吃掉，而圖表區塊一行是一個類別；版面層輸出時
+    已經不靠空白分隔項目。"""
+    out: list[str] = []
+    for fig in figures:
+        text = fig if isinstance(fig, str) else fig[-1]
+        lines = [ln.strip() for ln in str(text).replace("\x00", "").split("\n") if ln.strip()]
+        if not lines:
+            continue
+        head, body = lines[0], lines[1:]
+        cur: list[str] = []
+        cur_len = len(head)
+        for ln in body:
+            if cur and cur_len + 1 + len(ln) > size:
+                out.append("\n".join([head, *cur]))
+                cur, cur_len = [], len(head)
+            cur.append(ln)
+            cur_len += len(ln) + 1
+        out.append("\n".join([head, *cur]))
+    return out
+
+
+def chunk_document(
+    text: str, figures: Iterable[str | tuple | list] = (), size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP
+) -> list[str]:
+    """入庫用的切塊：正文片段（`chunk_text`）在前、圖表片段（`chunk_figures`）在後。
+    正文切不出片段時回空 list——只有圖表的檔案仍然視為抽不到字，不單靠圖表片段入庫。"""
+    chunks = chunk_text(text, size, overlap)
+    if not chunks:
+        return []
+    return chunks + chunk_figures(figures, size)

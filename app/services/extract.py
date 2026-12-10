@@ -66,6 +66,9 @@ class ExtractResult:
     quality: dict[str, Any] = field(default_factory=dict)
     # (type, page_no, start, end)，序列化文字裡每個 Block 的區間；pypdf 路徑為空。
     blocks: tuple[tuple[str, int, int, int], ...] = ()
+    # (page_no, 文字)：版面層的圖表區塊（docs/EXTRACTION.md §13）。**不在 `text` 裡**，只供切塊；
+    # pypdf／docx 路徑為空。
+    figures: tuple[tuple[int, str], ...] = ()
 
 
 def file_sha256(path: Path) -> str:
@@ -198,7 +201,7 @@ def _measure_with_coverage(doc, path: Path):
 
 
 def _via_pdfplumber(path: Path, file_hash: str, suffix: str) -> ExtractResult:
-    from app.services.extraction.model import serialize_with_index
+    from app.services.extraction.model import figure_texts, serialize_with_index
     from app.services.extraction.quality import measure
 
     if suffix not in (".pdf", ".docx", ".doc"):
@@ -225,6 +228,7 @@ def _via_pdfplumber(path: Path, file_hash: str, suffix: str) -> ExtractResult:
         file_hash, text, normalize=False, extractor=doc.extractor, extraction_version=doc.extraction_version,
         page_count=doc.page_count, pages_failed=doc.pages_failed, quality=q.as_flags(),
         blocks=tuple((s.type, s.page_no, s.start, s.end) for s in spans),
+        figures=figure_texts(doc),
     )
     if res.scanned:
         # 抽不出字才退回；字數多寡不比（見檔頭）。
