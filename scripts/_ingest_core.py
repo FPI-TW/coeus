@@ -273,7 +273,7 @@ async def ingest_one(
     """
     from app.config import get_settings
     from app.services.boilerplate import strip_boilerplate
-    from app.services.chunk import chunk_text
+    from app.services.chunk import chunk_document
     from app.services.embed import embed_texts
     from app.services.extract import extract_text, file_sha256
     from app.services.filename import parse_filename, resolve_source
@@ -391,7 +391,8 @@ async def ingest_one(
     try:
         raw_text = (res.text or "").replace("\x00", "")
         # 樣板段落只從要切塊的文字拿掉，full_text 不動（app/services/boilerplate.py）。
-        chunks = chunk_text(strip_boilerplate(clean_extracted(raw_text), source)[0])
+        # 圖表區塊不在全文裡，切成自己的片段接在正文片段之後（docs/EXTRACTION.md §13）。
+        chunks = chunk_document(strip_boilerplate(clean_extracted(raw_text), source)[0], res.figures)
         if not chunks:
             await upsert_extraction_log(session, _log("scanned"))
             await session.commit()

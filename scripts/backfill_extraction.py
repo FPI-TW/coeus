@@ -13,10 +13,15 @@ E1 共識（docs/EXTRACTION.md §9、2026-09-02 與使用者逐題確認）：
 
 「還有沒有要回填的」由 `extraction_version` 決定，不靠狀態檔；全部跑完就是 no-op、exit 0。
 
+`--figures-only`（docs/EXTRACTION.md §13）：替**已是目標版本**的 pdfplumber 研報補上圖表片段。
+只重跑版面層、只嵌入圖表片段並追加在既有片段之後；**不寫 `full_text`、不動既有片段的 id 與
+`chunk_index`、不碰摘錄**。「補過沒有」看 `quality_flags` 有沒有 `figure_blocks` 鍵，可重跑。
+
 用法：
     uv run python scripts/backfill_extraction.py --dry-run             # 只印會回填哪些
     uv run python scripts/backfill_extraction.py --limit 5             # 手動試 5 篇
     uv run python scripts/backfill_extraction.py --max-minutes 240     # timer 用
+    uv run python scripts/backfill_extraction.py --figures-only --max-minutes 240   # 只補圖表片段
 
 退出碼：0 完成或 no-op／1 有單篇失敗（已記 data/backfill_failures.log）／2 DB 或模型不可用。
 """
@@ -26,8 +31,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hashlib
+import json
 import sys
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -38,10 +45,11 @@ from sqlalchemy import text as sql_text  # noqa: E402
 
 from app.config import get_settings  # noqa: E402
 from app.services.boilerplate import strip_boilerplate  # noqa: E402
-from app.services.chunk import chunk_text  # noqa: E402
+from app.services.chunk import chunk_document, chunk_figures  # noqa: E402
 from app.services.db import SessionFactory  # noqa: E402
 from app.services.extract import extract_text, file_sha256  # noqa: E402
 from app.services.extraction import EXTRACTION_VERSION, cache  # noqa: E402
+from app.services.extraction.model import FIGURE_MARK  # noqa: E402
 from app.services.filename import parse_filename, resolve_source  # noqa: E402
 from app.services.object_storage import (  # noqa: E402
     ObjectNotFound,
@@ -74,6 +82,34 @@ LIMIT :limit
 """
 COUNT_SQL = "SELECT count(*) FROM research.research_report r WHERE r.extraction_version IS DISTINCT FROM :target"
 
+# --figures-only 的候選：已是目標版本、走版面層、且還沒有 figure_blocks 旗標的研報。版本不對的
+# 不在這裡——它們由一般回填重排，重排時圖表片段一起產生。
+FIGURES_WHERE = """
+r.extraction_version = :target AND r.extractor = 'pdfplumber'
+AND (COALESCE(r.quality_flags, '{}'::jsonb) -> 'figure_blocks') IS NULL
+"""
+FIGURES_CANDIDATES_SQL = f"""
+SELECT r.id::text, r.file_hash, r.file_name, r.file_path, r.source_object_key, r.report_date
+FROM research.research_report r
+WHERE {FIGURES_WHERE}
+ORDER BY r.report_date DESC NULLS LAST, r.id
+LIMIT :limit
+"""
+FIGURES_COUNT_SQL = f"SELECT count(*) FROM research.research_report r WHERE {FIGURES_WHERE}"
+# 既有片段一列都不動：只刪以圖表標記開頭的（重跑時的舊圖表片段），新片段從現有最大 chunk_index 之後接。
+FIGURES_DELETE_SQL = "DELETE FROM research.report_chunk WHERE report_id = :rid AND left(content, :n) = :mark"
+FIGURES_NEXT_INDEX_SQL = "SELECT COALESCE(max(chunk_index), -1) + 1 FROM research.report_chunk WHERE report_id = :rid"
+FIGURES_INSERT_SQL = """
+INSERT INTO research.report_chunk (id, report_id, chunk_index, content, embedding)
+VALUES (:id, :report_id, :chunk_index, :content, CAST(:embedding AS vector))
+"""
+FIGURES_MARK_SQL = """
+UPDATE research.research_report
+SET quality_flags = COALESCE(quality_flags, '{}'::jsonb) || CAST(:flags AS jsonb)
+WHERE id = :rid
+"""
+FIGURES_TEXT_MD5_SQL = "SELECT md5(full_text) FROM research.research_report WHERE id = :rid"
+
 
 def resolve_path(file_path: str, file_name: str) -> Path | None:
     """DB 存的 file_path 可能是舊掛載點（實測有 /mnt/c/... 的歷史值）；找不到就退回鏡像目錄。"""
@@ -98,6 +134,9 @@ class Budget:
 # 看得到；v3 回填 15 晚實測 5,532 條掉了 15%（448/1,116 篇至少掉一條），而總結列沒有這個數字，
 # 沒人注意到。補救走 `scripts/lost_anchors_to_delta.py`。
 _ANCHOR_TALLY = {"total": 0, "anchored": 0}
+# --figures-only 的加總：補了幾個圖表片段、有幾篇重抽的全文與庫內不同（不會被改寫，只是提示
+# 「這篇用現在的程式重排會換文」）。
+_FIGURE_TALLY = {"chunks": 0, "text_differs": 0}
 
 
 def _log_failure(file_name: str, stage: str, reason: str) -> None:
@@ -106,8 +145,11 @@ def _log_failure(file_name: str, stage: str, reason: str) -> None:
         fl.write(f"{file_name}\t{stage}\t{reason}\n")
 
 
-async def backfill_one(session, row, extractor: str, target: str, review_min: float, batch_size: int) -> str:
-    """回傳結果類別：replaced／kept_previous／missing_file。例外往外拋，由呼叫端記錄。"""
+async def backfill_one(
+    session, row, extractor: str, target: str, review_min: float, batch_size: int, *, figures_only: bool = False
+) -> str:
+    """回傳結果類別：replaced／kept_previous／missing_file（`figures_only` 時是 figures_added／
+    figures_none／missing_file）。例外往外拋，由呼叫端記錄。"""
     rid, file_hash, file_name, file_path, source_object_key, _report_date = row
     storage = get_object_storage()
     path: Path | None = None
@@ -146,6 +188,8 @@ async def backfill_one(session, row, extractor: str, target: str, review_min: fl
         # replacement cannot make R2 bytes and extracted text disagree.  R2 downloads are
         # already owned temp files, but taking the same snapshot keeps one invariant for both.
         with verified_file_snapshot(path, file_hash) as (snapshot, _digest):
+            if figures_only:
+                return await _backfill_figures(session, rid, file_hash, snapshot, extractor, batch_size)
             return await _backfill_path(
                 session, rid, file_hash, file_name, snapshot, extractor, target, review_min, batch_size,
                 expected_source_object_key=source_object_key,
@@ -155,6 +199,52 @@ async def backfill_one(session, row, extractor: str, target: str, review_min: fl
         # ownership boundary is deliberately outside all of them so R2 bytes never leak.
         if temp_dir:
             temp_dir.cleanup()
+
+
+async def _backfill_figures(session, rid, file_hash: str, path: Path, extractor: str, batch_size: int) -> str:
+    """只補圖表片段：追加在既有片段之後。不寫 full_text、不上傳原檔、不重錨摘錄。
+
+    抽取退回 pypdf 或失敗的檔沒有圖表區塊，一樣寫 `figure_blocks: 0`——旗標的意思是
+    「這篇處理過了」，不然它每晚都會被挑出來重抽一次。"""
+    res = extract_text(path, extractor=extractor)
+    figures = () if (res.error or res.scanned or res.extractor != "pdfplumber") else res.figures
+    chunks = chunk_figures(figures)
+    embeddings: list = []
+    if chunks:
+        from app.services.embed import embed_texts
+
+        embeddings = embed_texts(chunks, batch_size=batch_size)
+    stored_md5 = (await session.execute(sql_text(FIGURES_TEXT_MD5_SQL), {"rid": rid})).scalar()
+    text_differs = stored_md5 != hashlib.md5(res.text.replace("\x00", "").encode("utf-8")).hexdigest()
+    await session.execute(sql_text(FIGURES_DELETE_SQL), {"rid": rid, "n": len(FIGURE_MARK), "mark": FIGURE_MARK})
+    if chunks:
+        start = (await session.execute(sql_text(FIGURES_NEXT_INDEX_SQL), {"rid": rid})).scalar() or 0
+        await session.execute(
+            sql_text(FIGURES_INSERT_SQL),
+            [
+                {
+                    "id": str(uuid.uuid4()), "report_id": rid, "chunk_index": start + i, "content": c,
+                    "embedding": "[" + ",".join(f"{float(x):.7f}" for x in e) + "]",
+                }
+                for i, (c, e) in enumerate(zip(chunks, embeddings))
+            ],
+        )
+    await session.execute(
+        sql_text(FIGURES_MARK_SQL), {"rid": rid, "flags": json.dumps({"figure_blocks": len(figures)})}
+    )
+    await session.commit()
+    # 快取跟上：之後從快取入庫（ingest_all）才切得出同樣的圖表片段。沒有快取紀錄就不建。
+    rec = cache.read_record(file_hash)
+    if rec is not None:
+        rec["figures"] = [list(f) for f in figures]
+        rec["quality"] = {**(rec.get("quality") or {}), "figure_blocks": len(figures)}
+        cache.write_record(rec)
+    _FIGURE_TALLY["chunks"] += len(chunks)
+    _FIGURE_TALLY["text_differs"] += int(text_differs)
+    if chunks:
+        print(f"  [figures] {path.name[:52]} figures={len(figures)} chunks={len(chunks)}"
+              + ("（重抽全文與庫內不同，未改寫）" if text_differs else ""), flush=True)
+    return "figures_added" if chunks else "figures_none"
 
 
 async def _backfill_path(
@@ -207,7 +297,7 @@ async def _backfill_path(
     # source 用與 sync 相同的 resolve_source（檔名＋內文簽名），字典才對得上 sync 入庫時的桶。
     to_chunk, n_boiler = strip_boilerplate(canonical, resolve_source(path.name, raw) or meta.source)
     q["boilerplate_paras_dropped"] = n_boiler
-    chunks = chunk_text(to_chunk)
+    chunks = chunk_document(to_chunk, res.figures)
     if not chunks:
         q.update({"backfill": "kept_previous_text", "backfill_reason": "no_chunks"})
         await mark_report_extraction(
@@ -264,22 +354,27 @@ async def run(args) -> int:
     extractor = args.extractor  # 回填只支援版面層：pypdf 沒有可追溯的版本，沒有「回填到 pypdf」這回事
     target = EXTRACTION_VERSION
     budget = Budget(args.max_minutes)
-    stats = {"replaced": 0, "kept_previous": 0, "missing_file": 0, "failed": 0}
+    stats = {"replaced": 0, "kept_previous": 0, "missing_file": 0, "failed": 0, "figures_added": 0, "figures_none": 0}
+    figures_only = bool(getattr(args, "figures_only", False))
+    count_sql, candidates_sql = (
+        (FIGURES_COUNT_SQL, FIGURES_CANDIDATES_SQL) if figures_only else (COUNT_SQL, CANDIDATES_SQL)
+    )
     t0 = time.time()
     try:
         async with SessionFactory() as session:
-            total = (await session.execute(sql_text(COUNT_SQL), {"target": target})).scalar() or 0
+            total = (await session.execute(sql_text(count_sql), {"target": target})).scalar() or 0
             rows = (
-                await session.execute(sql_text(CANDIDATES_SQL), {"target": target, "limit": args.limit or 10**9})
+                await session.execute(sql_text(candidates_sql), {"target": target, "limit": args.limit or 10**9})
             ).all()
     except Exception as exc:  # noqa: BLE001
         print(f"DB 不可用：{exc!r}", file=sys.stderr)
         return 2
-    print(f"=== backfill_extraction → {target}  待回填 {total} 篇，本輪最多 {len(rows)} 篇"
+    mode = "（只補圖表片段）" if figures_only else ""
+    print(f"=== backfill_extraction{mode} → {target}  待回填 {total} 篇，本輪最多 {len(rows)} 篇"
           f"{'，dry-run' if args.dry_run else ''}{f'，上限 {args.max_minutes} 分鐘' if args.max_minutes else ''} ===",
           flush=True)
     if not rows:
-        print("沒有要回填的研報（全部已是目標版本）。", flush=True)
+        print("沒有要補圖表片段的研報。" if figures_only else "沒有要回填的研報（全部已是目標版本）。", flush=True)
         return 0
     if args.dry_run:
         for _rid, _h, name, _p, _key, rd in rows[:50]:
@@ -295,7 +390,8 @@ async def run(args) -> int:
                 break
             try:
                 kind = await backfill_one(
-                    session, row, extractor, target, settings.extraction_review_min, args.batch_size
+                    session, row, extractor, target, settings.extraction_review_min, args.batch_size,
+                    figures_only=figures_only,
                 )
                 stats[kind] += 1
                 if kind == "missing_file":
@@ -307,6 +403,13 @@ async def run(args) -> int:
                 print(f"  FAIL {row[2][:60]}: {exc!r}", flush=True)
 
     elapsed = time.time() - t0
+    if figures_only:
+        done = stats["figures_added"] + stats["figures_none"]
+        print(f"=== 本輪（只補圖表片段）：有圖表 {stats['figures_added']} 篇｜沒有圖表 {stats['figures_none']} 篇"
+              f"｜新增片段 {_FIGURE_TALLY['chunks']}｜重抽全文與庫內不同 {_FIGURE_TALLY['text_differs']} 篇（未改寫）"
+              f"｜找不到檔 {stats['missing_file']}｜失敗 {stats['failed']}"
+              f"｜{elapsed / 60:.1f} 分鐘｜估計尚餘 {max(0, total - done)} 篇 ===", flush=True)
+        return 1 if stats["failed"] else 0
     remaining = max(0, total - stats["replaced"] - stats["kept_previous"])
     tk_total, tk_ok = _ANCHOR_TALLY["total"], _ANCHOR_TALLY["anchored"]
     tk_rate = f"{tk_ok / tk_total:.1%}" if tk_total else "n/a"
@@ -324,6 +427,8 @@ def main() -> int:
     ap.add_argument("--limit", type=int, default=None, help="本輪最多幾篇")
     ap.add_argument("--batch-size", type=int, default=8, help="BGE-M3 批次大小")
     ap.add_argument("--dry-run", action="store_true", help="只印候選，不寫任何東西")
+    ap.add_argument("--figures-only", action="store_true",
+                    help="只替已是目標版本的研報補圖表片段：不寫 full_text、不動既有片段與摘錄")
     args = ap.parse_args()
     print(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] backfill_extraction 開始", flush=True)
     return asyncio.run(run(args))

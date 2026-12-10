@@ -77,7 +77,7 @@ class IngestAllObjectStorageTests(unittest.TestCase):
                  patch.object(ingest_all, "get_object_storage", return_value=_Storage()), \
                  patch.object(ingest_all.cache, "iter_records", return_value=iter([record])), \
                  patch.object(ingest_all, "load_tag", return_value=tag), \
-                 patch.object(ingest_all, "chunk_text", return_value=["chunk"]), \
+                 patch.object(ingest_all, "chunk_document", return_value=["chunk"]), \
                  patch.object(ingest_all, "embed_texts", return_value=[[0.1]]), \
                  patch.object(ingest_all, "upsert_report", _upsert), \
                  patch.object(ingest_all, "FAIL_LOG", Path(directory) / "failures.log"):
