@@ -367,8 +367,8 @@ class WarmupTests(_FallbackCase):
         self.assertIsNot(out, scored)
 
 
-class LocalModeUnchangedTests(_FallbackCase):
-    """`RERANK_REMOTE_URL` 空：主後端就是本機模型，不載第二份、不套上限、不碰健康狀態。"""
+class LocalModeTests(_FallbackCase):
+    """`RERANK_REMOTE_URL` 空：主後端就是本機模型，不載第二份、不碰健康狀態；候選數同樣受本機上限限制。"""
 
     def setUp(self):
         super().setUp()
@@ -376,7 +376,7 @@ class LocalModeUnchangedTests(_FallbackCase):
         rr._model = self.local
         rr._fallback_model = None
 
-    def test_candidates_and_scoring_unchanged(self):
+    def test_scoring_unchanged_and_candidates_capped(self):
         with mock.patch.object(rr, "_CrossEncoder", side_effect=AssertionError("不該再載一份")):
             self.assertTrue(rr.warmup())
             with rr.track_backend() as report:
@@ -384,9 +384,25 @@ class LocalModeUnchangedTests(_FallbackCase):
         self.assertIsNot(out, scored)
         self.assertEqual(sum(self.local.calls), REMOTE_CANDIDATES)
         self.assertEqual(report, {"backend": "local"})
-        self.assertEqual(rr.candidate_limit(REMOTE_CANDIDATES), REMOTE_CANDIDATES)
+        self.assertEqual(rr.candidate_limit(REMOTE_CANDIDATES), FALLBACK_CANDIDATES)
         self.assertIsNone(rr._fallback_model)
         self.assertEqual(self.tei.requests, [])
+
+    def test_cap_follows_the_setting_and_never_raises_the_count(self):
+        self.assertEqual(rr.candidate_limit(8), 8)  # 本來就比上限小的不放大
+        self.assertEqual(rr.candidate_limit(0), 0)  # rerank 關著的維持關
+        self.settings.rerank_fallback_candidates = 24
+        self.assertEqual(rr.candidate_limit(REMOTE_CANDIDATES), 24)
+
+    def test_remote_health_flags_do_not_matter_in_local_mode(self):
+        # 遠端模式留下的狀態（例如 `.env` 清空網址前 Pod 已經掛了）不影響本機模式的上限
+        rr._remote_down = True
+        rr._fallback_load_failed = True
+        self.assertEqual(rr.candidate_limit(REMOTE_CANDIDATES), FALLBACK_CANDIDATES)
+
+    def test_tripped_local_model_keeps_the_configured_count(self):
+        rr._load_failed = True  # 已熔斷：不打分，上限沒有意義，維持原值
+        self.assertEqual(rr.candidate_limit(REMOTE_CANDIDATES), REMOTE_CANDIDATES)
 
     def test_local_failure_does_not_touch_remote_health(self):
         self.local.compute_score = mock.Mock(side_effect=RuntimeError("boom"))
@@ -398,7 +414,7 @@ class LocalModeUnchangedTests(_FallbackCase):
 
 
 class AskRerankTopMTests(_FallbackCase, unittest.IsolatedAsyncioTestCase):
-    """`ask_rerank_top_m`：首輪與 agentic 補查共用的候選數，在遠端不可用期間降到退路上限。"""
+    """`ask_rerank_top_m`：首輪與 agentic 補查共用的候選數，由本機 CPU 打分時（遠端不可用、或本機模式）降到本機上限。"""
 
     async def _top_m(self, configured, *, flag=True):
         from app.services import feature_flags
@@ -417,10 +433,13 @@ class AskRerankTopMTests(_FallbackCase, unittest.IsolatedAsyncioTestCase):
         self.ask(FALLBACK_CANDIDATES)  # 試探成功
         self.assertEqual(await self._top_m(REMOTE_CANDIDATES), REMOTE_CANDIDATES)
 
-    async def test_local_mode_is_not_capped(self):
+    async def test_local_mode_is_capped(self):
+        self.settings.rerank_remote_url = ""
         rr._model = self.local
         rr._fallback_model = None
-        self.assertEqual(await self._top_m(REMOTE_CANDIDATES), REMOTE_CANDIDATES)
+        self.assertEqual(await self._top_m(REMOTE_CANDIDATES), FALLBACK_CANDIDATES)
+        self.assertEqual(await self._top_m(8), 8)
+        self.assertEqual(await self._top_m(REMOTE_CANDIDATES, flag=False), 0)
 
 
 class RerankBackendStatTests(_FallbackCase, unittest.IsolatedAsyncioTestCase):

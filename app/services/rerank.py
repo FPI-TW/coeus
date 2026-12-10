@@ -370,12 +370,19 @@ def _pick_backend(model, deadline: float | None):
 
 
 def candidate_limit(top_m: int) -> int:
-    """遠端不可用且有本機退路時，把候選數壓到 `RERANK_FALLBACK_CANDIDATES`；其他情況原值。
+    """由本機 CPU 模型打分時，候選數上限是 `RERANK_FALLBACK_CANDIDATES`；遠端可用時原值。
 
-    本機模式 `_remote_down` 恆為 False，所以不受影響。"""
-    if top_m <= 0 or not _remote_down or _fallback_load_failed:
+    本機打分＝本機模式（`RERANK_REMOTE_URL` 空），或遠端模式下遠端不可用且有本機退路。
+    本機模型載入失敗時原值：本機模式已熔斷（不打分），遠端模式沒有退路、每筆照常試遠端。"""
+    if top_m <= 0:
         return top_m
-    return min(top_m, get_settings().rerank_fallback_candidates)
+    settings = get_settings()
+    if settings.rerank_remote_url:
+        if not _remote_down or _fallback_load_failed:
+            return top_m
+    elif _load_failed:
+        return top_m
+    return min(top_m, settings.rerank_fallback_candidates)
 
 
 @contextlib.contextmanager

@@ -445,6 +445,23 @@ class Ec2GateTests(_Case):
         self.assertEqual(self.w.http_calls, [])
 
 
+class PodCostTests(unittest.TestCase):
+    def test_rest_v2_cost_field(self):
+        self.assertEqual(rp.pod_cost({"id": "p", "cost": 0.89}), "$0.89/hr")
+
+    def test_cost_wins_over_the_legacy_keys(self):
+        self.assertEqual(rp.pod_cost({"cost": 0.89, "adjustedCostPerHr": 0.5, "costPerHr": 0.69}), "$0.89/hr")
+
+    def test_legacy_keys_are_fallbacks_in_order(self):
+        self.assertEqual(rp.pod_cost({"adjustedCostPerHr": 0.5, "costPerHr": 0.69}), "$0.5/hr")
+        self.assertEqual(rp.pod_cost({"costPerHr": 0.69}), "$0.69/hr")
+        self.assertEqual(rp.pod_cost({"cost": None, "costPerHr": 0.69}), "$0.69/hr")
+
+    def test_missing_or_non_numeric_is_unknown(self):
+        for body in ({}, {"cost": "0.89"}, {"cost": True}, {"cost": None}):
+            self.assertEqual(rp.pod_cost(body), "成本 ?", body)
+
+
 class StatusTests(_Case):
     def test_read_only_and_shows_pod_environments_health(self):
         self.w.add_pod(POD)
@@ -465,6 +482,13 @@ class StatusTests(_Case):
         self.assertIn("正式環境  （空，本機 CPU）", out)
         self.assertIn(f"{url_of(POD)}  HTTP 200", out)
         self.assert_no_secrets()
+
+    def test_status_shows_the_cost_field_runpod_actually_returns(self):
+        self.w.add_pod(POD)
+        del self.w.pods[POD]["costPerHr"]
+        self.w.pods[POD]["cost"] = 0.89
+        self.assertEqual(self.main("status"), 0, self.output())
+        self.assertIn(f"{POD}  SECURE  RUNNING  $0.89/hr  {url_of(POD)}", self.out.getvalue())
 
     def test_stale_environment_url_is_probed_and_reported(self):
         self.w.ec2_url = "https://gonepod000-80.proxy.runpod.net"
