@@ -59,6 +59,11 @@ NON_LLM_ENTRIES: dict[str, set[str]] = {
         "_as_date", "build_context", "RECENCY_HALF_LIFE_DAYS", "RELEVANCE_BAND", "BAND_EPS", "ASK_DENSE_SCAN",
         "RETRIEVAL_K",
     },
+    # 選篇的來源分布量測：檢索、重排、選篇，不呼叫 LLM
+    "scripts/eval_source_diversity.py": {
+        "build_context", "is_historical_question", "ASK_MAX_REPORTS_PER_SOURCE", "rerank_head_first",
+        "retrieve_context",
+    },
     "eval/dataset.py": {"NO_CONTEXT_MESSAGE", "OFF_TOPIC_MESSAGES", "TIME_SENSITIVE_MESSAGES"},
 }
 
