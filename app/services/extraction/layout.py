@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from app.services.extraction import EXTRACTION_VERSION, EXTRACTOR_NAME
-from app.services.extraction.model import Block, BlockType, Document, Page
+from app.services.extraction.model import FIGURE_MARK, Block, BlockType, Document, Page
 
 logger = logging.getLogger(__name__)
 
@@ -186,6 +186,42 @@ _CELL_NUMBER = re.compile(r"(?<!\S)[(\-+]?\d[\d,.]*%?\)?(?!\S)")
 # 詞重建表格（_words_table）的欄界：正文列上沒有任何詞跨過、至少這麼寬的垂直空隙。
 # 相鄰欄的數值即使靠右對齊也隔 6pt 以上；同一儲存格內兩個詞之間是一個字距（約 2pt）。
 _TABLE_COL_MIN_GAP = 4.0
+
+# ── 圖表區塊（§13）──────────────────────────────────────────────────────────
+# 圖區內的詞不進正文（診斷 #12），但帶資料標籤的向量圖，數字就在那些詞裡（診斷 #14）。
+# 這裡把一張圖「圖說到資料來源之間」的詞另外組成一個 `figure` 區塊，只給切塊用。
+# 圖說樣式比 _CAPTION_RE 多認「圖表 N」「Chart N」：那個樣式決定正文區塊的型別，不能動。
+_FIGB_CAPTION_RE = re.compile(r"^\s*(圖表?\s*\d|Figure\s*\d|Fig\.?\s*\d|Exhibit\s*\d|Chart\s*\d)", re.I)
+_FIGB_SOURCE_RE = re.compile(r"^\s*(資料來源|資料來源|來源\s*[:：]|Sources?\s*[:：])", re.I)
+# 同一行上相隔超過「字高 × 此值」的詞屬於不同的片語（並排兩張圖的圖說、圖例的兩個項目）。
+# 句內的空白約 0.3 個字高；實測凱基圓餅圖的圖例「智慧型手機」「其他」相隔 0.85 個字高。
+_FIGB_SEG_GAP_FRAC = 0.6
+# 圖說在圖區上方多遠以內才算這張圖的（中間通常隔一行副標：「季營業收入，百萬元」）。
+_FIGB_CAPTION_MAX_DIST = 90.0
+# 資料來源行在圖區下方多遠以內才算這張圖的（中間是類別軸標籤與圖例，各一到兩行）。
+_FIGB_SOURCE_MAX_DIST = 70.0
+# 沒有圖說／資料來源可以界定範圍時，圖區往外各取多少：上方是最高那支 bar 的資料標籤
+# （實測凱基 3324 的「4,667」在圖區上緣之上 4pt），下方是類別軸標籤與圖例。
+_FIGB_PAD_TOP, _FIGB_PAD_BOTTOM, _FIGB_PAD_X = 14.0, 32.0, 24.0
+# 刻度：同一欄（左右緣對齊）或同一列的數值，至少這麼多個、數值等差、間距也相等。
+_FIGB_TICK_MIN = 3
+_FIGB_TICK_ALIGN_TOL = 2.5
+_FIGB_TICK_VALUE_TOL = 0.02
+_FIGB_TICK_SPACING_TOL = 0.25
+# 類別軸：資料標籤的 x 中點離最近的類別中點不超過「類別間距 × 此值」才算對得上
+# （並排長條的標籤偏離類別中點約四分之一個間距）；對得上的比例達 _FIGB_ALIGN_MIN_FRAC
+# 才輸出「類別：數值」，否則只列出圖上的數值，不硬配。
+_FIGB_ALIGN_TOL_FRAC = 0.4
+_FIGB_ALIGN_MIN_FRAC = 0.8
+# 一張圖至少要有這麼多個資料標籤才輸出區塊：沒有資料標籤的折線圖只剩圖說與圖例，
+# 圖說本來就在正文裡，多一個片段沒有增益。
+_FIGB_MIN_LABELS = 2
+# 沒有圖說的圖區要更多證據：兩個數字加一個頁碼標題，檢索到了也不知道是什麼（實測期貨晨報「0、-40」）。
+_FIGB_MIN_LABELS_NO_CAPTION = 4
+# 圖例／標籤的單項長度上限與項數上限：超過的是被圈進範圍的散文，不是圖上的字。
+_FIGB_LABEL_MAX_CHARS = 24
+_FIGB_LABEL_MAX_ITEMS = 40
+_FIGB_NUMBER = re.compile(r"^[(\[]?[+\-–−]?[$]?\d[\d,]*(?:\.\d+)?[%xX倍]?[)\]]?$")
 
 _WS = re.compile(r"\s+")
 
@@ -869,6 +905,333 @@ def _is_chart_noise(word: dict) -> bool:
     return _is_numeric_token(t) or len(t) <= _FIG_NOISE_MAX_CHARS
 
 
+# ── 圖表區塊 ────────────────────────────────────────────────────────────────
+
+
+def _fig_value(text: str) -> float | None:
+    """圖上的數值 token → 數值；不是數值回 None。括號視為負數（會計慣例）。"""
+    if not _FIGB_NUMBER.match(text) or re.match(r"^\D*0\d", text):  # 「004」是被拆開的字串，不是量值
+        return None
+    neg = text.startswith(("(", "[")) and text.endswith((")", "]"))
+    core = re.sub(r"[^\d.\-–−]", "", text).replace("–", "-").replace("−", "-")
+    try:
+        v = float(core)
+    except ValueError:
+        return None
+    return -abs(v) if neg else v
+
+
+def _year_like(text: str) -> bool:
+    """「2024」或「202407」這種當類別用的年份／年月，不是量值。"""
+    if not text.isdigit():
+        return False
+    if len(text) == 4:
+        return 1990 <= int(text) <= 2100
+    if len(text) == 6:
+        return 1990 <= int(text[:4]) <= 2100 and 1 <= int(text[4:]) <= 12
+    return False
+
+
+def _cx(w: dict) -> float:
+    return (w["x0"] + w["x1"]) / 2
+
+
+def _cy(w: dict) -> float:
+    return (w["top"] + w["bottom"]) / 2
+
+
+def _segments(words: list[dict]) -> list[dict]:
+    """詞 → 片語：同一行、間隙不超過字高 × `_FIGB_SEG_GAP_FRAC` 的詞接成一段。回傳依 (y, x) 排序。"""
+    out: list[dict] = []
+    for ln in _group_lines(words):
+        run = [ln[0]]
+        for w in ln[1:]:
+            if w["x0"] - run[-1]["x1"] > _FIGB_SEG_GAP_FRAC * max(w["bottom"] - w["top"], 1.0):
+                out.append(_segment(run))
+                run = [w]
+            else:
+                run.append(w)
+        out.append(_segment(run))
+    return out
+
+
+def _segment(run: list[dict]) -> dict:
+    return {
+        "text": " ".join(w["text"] for w in run),
+        "x0": min(w["x0"] for w in run),
+        "x1": max(w["x1"] for w in run),
+        "top": min(w["top"] for w in run),
+        "bottom": max(w["bottom"] for w in run),
+        "words": run,
+    }
+
+
+def _arithmetic(values: list[float], positions: list[float]) -> bool:
+    """數值等差（公差不為 0）且位置等距——座標軸刻度的兩個特徵要同時成立。"""
+    if len(values) < _FIGB_TICK_MIN:
+        return False
+    steps = [b - a for a, b in zip(values, values[1:])]
+    gaps = [abs(b - a) for a, b in zip(positions, positions[1:])]
+    s0 = steps[0]
+    if s0 == 0 or any(abs(s - s0) > _FIGB_TICK_VALUE_TOL * abs(s0) + 1e-9 for s in steps):
+        return False
+    g0 = statistics.median(gaps)
+    return g0 > 0 and all(abs(g - g0) <= _FIGB_TICK_SPACING_TOL * g0 for g in gaps)
+
+
+def _tick_words(numeric: list[dict]) -> set[int]:
+    """數值詞裡的座標軸刻度（回 id 集合）。
+
+    直軸：左緣或右緣對齊成一欄、由上到下數值等差且等距（雙軸圖左右各一欄）。
+    橫軸：整張圖最下面那一列數值等差且等距（橫條圖的量值軸）。年份欄／列是類別不是刻度。
+    資料標籤也可能湊巧等差，但同時還要對齊成欄且等距，實務上只有刻度做得到。"""
+    ticks: set[int] = set()
+    for edge in ("x1", "x0"):
+        cols: list[list[dict]] = []
+        for w in sorted(numeric, key=lambda w: w[edge]):
+            if cols and abs(w[edge] - cols[-1][-1][edge]) <= _FIGB_TICK_ALIGN_TOL:
+                cols[-1].append(w)
+            else:
+                cols.append([w])
+        for col in cols:
+            col = sorted(col, key=_cy)
+            if len(col) < _FIGB_TICK_MIN or all(_year_like(w["text"]) for w in col):
+                continue
+            if _arithmetic([w["_v"] for w in col], [_cy(w) for w in col]):
+                ticks.update(id(w) for w in col)
+    rest = [w for w in numeric if id(w) not in ticks]
+    rows = _group_lines(rest)
+    if rows:
+        last = sorted(rows[-1], key=_cx)
+        years = all(_year_like(w["text"]) for w in last)
+        if not years and _arithmetic([w["_v"] for w in last], [_cx(w) for w in last]):
+            ticks.update(id(w) for w in last)
+    return ticks
+
+
+def _year_axis_words(numeric: list[dict]) -> set[int]:
+    """排成一列或一欄、嚴格遞增的年份（「2017 2018 2019」）是類別軸，不是資料標籤。
+    單獨出現的年份樣數值不動：它可能真的是量值（營收 2,025 印成 2025）。"""
+    years = [w for w in numeric if _year_like(w["text"])]
+    out: set[int] = set()
+    for ln in _group_lines(years):
+        vals = [w["_v"] for w in sorted(ln, key=_cx)]
+        if len(vals) >= 2 and all(b > a for a, b in zip(vals, vals[1:])):
+            out.update(id(w) for w in ln)
+    cols: list[list[dict]] = []
+    for w in sorted(years, key=_cx):
+        if cols and abs(_cx(w) - _cx(cols[-1][-1])) <= _FIGB_TICK_ALIGN_TOL:
+            cols[-1].append(w)
+        else:
+            cols.append([w])
+    for col in cols:
+        vals = [w["_v"] for w in sorted(col, key=_cy)]
+        steps = [b - a for a, b in zip(vals, vals[1:])]
+        if steps and (all(d > 0 for d in steps) or all(d < 0 for d in steps)):
+            out.update(id(w) for w in col)
+    return out
+
+
+def _category_row(textual: list[dict], numeric: list[dict], labels: list[dict], mid_y: float) -> list[dict] | None:
+    """找類別軸：圖的下半部、至少兩項、且資料標籤的 x 對得上的那一列。回 [{text, cx}]。
+
+    候選是「帶數字的短標籤」列（1Q24、2026F、Nov-24）與年份列（2021 2022 …，它們是數值詞）。
+    不帶數字的列（產品名、地區）與圖例分不出來，只有在它位於所有資料標籤之下、且至少三項時
+    才當候選。多列都對得上時取對得上比例最高、其次最靠近圖的那一列。"""
+    rows: dict[int, list[dict]] = {}
+    # 以詞為單位，不用片語：類別軸標籤排得密（「1Q22 2Q22 3Q22」只隔 4pt），接成片語就成了一項。
+    items: list[dict] = [
+        {"text": w["text"], "cx": _cx(w), "cy": _cy(w), "wid": id(w)} for w in textual
+    ] + [{"text": w["text"], "cx": _cx(w), "cy": _cy(w), "wid": id(w)} for w in numeric if _year_like(w["text"])]
+    for it in sorted(items, key=lambda it: it["cy"]):
+        for key, row in rows.items():
+            if abs(row[0]["cy"] - it["cy"]) <= 3.0:
+                row.append(it)
+                break
+        else:
+            rows[len(rows)] = [it]
+    best: tuple[float, float, list[dict]] | None = None
+    max_label_y = max((_cy(w) for w in labels), default=0.0)
+    for row in rows.values():
+        row = sorted(row, key=lambda it: it["cx"])
+        if len(row) < 2 or row[0]["cy"] < mid_y:
+            continue
+        if any(len(it["text"]) > 12 for it in row):
+            continue
+        with_digit = sum(1 for it in row if any(ch.isdigit() for ch in it["text"]))
+        if with_digit < 0.6 * len(row) and not (len(row) >= 3 and row[0]["cy"] > max_label_y):
+            continue
+        own = {it["wid"] for it in row}
+        data = [w for w in labels if id(w) not in own]
+        if len(data) < _FIGB_MIN_LABELS:
+            continue
+        gaps = [b["cx"] - a["cx"] for a, b in zip(row, row[1:])]
+        tol = _FIGB_ALIGN_TOL_FRAC * statistics.median(gaps)
+        if tol <= 0:
+            continue
+        hit = sum(1 for w in data if min(abs(_cx(w) - it["cx"]) for it in row) <= tol)
+        frac = hit / len(data)
+        if frac < _FIGB_ALIGN_MIN_FRAC:
+            continue
+        cand = (frac, -row[0]["cy"], row)
+        if best is None or cand[:2] > best[:2]:
+            best = cand
+    return best[2] if best else None
+
+
+def _figure_text(
+    caption: dict | None, source: dict | None, words: list[dict], region: _BBox, page_no: int
+) -> tuple[str, int] | None:
+    """一張圖範圍內的詞 → (圖表區塊文字, 資料標籤數)。資料標籤不足回 None。
+
+    輸出不含空行（切塊依空行分段）、項目之間用「、」不用空白（`clean_extracted` 會吃掉
+    CJK 之間的空白，「伺服器 通用伺服器」會黏成一個詞）。"""
+    skip = {id(w) for seg in (caption, source) if seg for w in seg["words"]}
+    rest = [w for w in words if id(w) not in skip]
+    # 副標：緊接在圖說下一行、與圖說左緣對齊、在圖區之上的那一段文字。
+    subtitle = None
+    if caption:
+        for seg in _segments(rest):
+            line_h = caption["bottom"] - caption["top"]
+            if abs(seg["x0"] - caption["x0"]) <= 3.0 and 0 <= seg["top"] - caption["bottom"] <= 1.5 * line_h:
+                subtitle = seg
+                break
+    if subtitle:
+        sub_ids = {id(w) for w in subtitle["words"]}
+        rest = [w for w in rest if id(w) not in sub_ids]
+
+    numeric: list[dict] = []
+    textual: list[dict] = []
+    for w in rest:
+        v = _fig_value(w["text"])
+        if v is None:
+            textual.append(w)
+        else:
+            numeric.append({**w, "_v": v})
+    ticks = _tick_words(numeric) | _year_axis_words(numeric)
+    labels = [w for w in numeric if id(w) not in ticks]
+    text_segs = _segments(textual)
+    cats = _category_row([w for w in textual if len(w["text"]) <= 12], numeric, labels, (region[1] + region[3]) / 2)
+
+    cat_ids: set[int] = set()
+    lines: list[str] = []
+    n_labels = 0
+    if cats:
+        cat_ids = {it["wid"] for it in cats}
+        data = [w for w in labels if id(w) not in cat_ids]
+        gaps = [b["cx"] - a["cx"] for a, b in zip(cats, cats[1:])]
+        tol = _FIGB_ALIGN_TOL_FRAC * statistics.median(gaps)
+        per: list[list[dict]] = [[] for _ in cats]
+        loose: list[dict] = []
+        for w in data:
+            i = min(range(len(cats)), key=lambda i: abs(_cx(w) - cats[i]["cx"]))
+            (per[i] if abs(_cx(w) - cats[i]["cx"]) <= tol else loose).append(w)
+        n_labels = len(data)
+        lines.append("各類別的數值（同一類別由上到下）：")
+        for it, ws in zip(cats, per):
+            if ws:
+                ws = sorted(ws, key=lambda w: (_cy(w), _cx(w)))
+                lines.append(f"{it['text']}：" + "、".join(w["text"] for w in ws))
+        if loose:
+            lines.append("其他數值：" + "、".join(w["text"] for w in sorted(loose, key=lambda w: (_cy(w), _cx(w)))))
+    else:
+        n_labels = len(labels)
+        rows = ["、".join(w["text"] for w in sorted(ln, key=_cx)) for ln in _group_lines(labels)]
+        lines.append("圖上的數值（由上到下、由左到右，未對應類別）：")
+        lines.extend(rows)
+    if n_labels < (_FIGB_MIN_LABELS if caption else _FIGB_MIN_LABELS_NO_CAPTION):
+        return None
+
+    legend = [
+        s["text"] for s in text_segs
+        if len(s["text"]) <= _FIGB_LABEL_MAX_CHARS and not _FIGB_CAPTION_RE.match(s["text"])
+        and not any(id(w) in cat_ids for w in s["words"]) and any(ch.isalnum() for ch in s["text"])
+    ][:_FIGB_LABEL_MAX_ITEMS]
+    head = FIGURE_MARK + (caption["text"] if caption else f"第 {page_no} 頁的圖表")
+    if subtitle:
+        head += f"（{subtitle['text']}）"
+    out = [head]
+    if legend:
+        out.append("圖例與標籤：" + "、".join(legend))
+    out.extend(lines)
+    if source:
+        out.append(source["text"])
+    return "\n".join(out), n_labels
+
+
+def _figure_blocks(words: list[dict], table_boxes: list[_BBox], regions: list[_BBox], page_no: int) -> list[Block]:
+    """圖區 → `figure` 區塊。**只讀不改**：正文流用的詞與圖區都不動，這裡另外取一份。
+
+    同一個圖說底下的幾個圖區是同一張圖（凱基的分組長條會被聚成三個圖區）。一張圖的範圍
+    是圖說到資料來源行之間；類別軸標籤、圖例、最高那支 bar 的資料標籤常落在圖區 bbox 之外
+    （它們因此留在正文裡），這個範圍把它們一起收進來。沒有圖說或資料來源時用固定外擴。"""
+    if not regions:
+        return []
+    # 直排字（`upright=False`，凱基評級走勢圖的日期）被 pdfminer 拆成「025」「,」「4」，不是可讀的詞。
+    free = [w for w in words if w.get("upright", True) and not any(_inside(w, bb) for bb in table_boxes)]
+    segs = _segments(free)
+    captions = [s for s in segs if _FIGB_CAPTION_RE.match(s["text"]) and len(s["text"]) <= _CAPTION_MAX_CHARS]
+    sources = [s for s in segs if _FIGB_SOURCE_RE.match(s["text"])]
+
+    groups: dict[int, list[_BBox]] = {}
+    cap_of: dict[int, dict | None] = {}
+    for n, reg in enumerate(sorted(regions, key=lambda b: (b[1], b[0]))):
+        rcx = (reg[0] + reg[2]) / 2
+        # 圖說通常在圖區之上；圖區上緣被一段曲線拉高時圖說會落在圖區內，所以比的是圖區的
+        # 垂直中點（凱基水資源產業報告第 20 頁實測）。
+        above = [
+            c for c in captions
+            if c["bottom"] <= (reg[1] + reg[3]) / 2 and reg[1] - c["bottom"] <= _FIGB_CAPTION_MAX_DIST
+            and c["x0"] - 5 <= rcx
+        ]
+        cap = max(above, key=lambda c: (round(c["bottom"]), c["x0"])) if above else None
+        key = id(cap) if cap else -(n + 1)
+        groups.setdefault(key, []).append(reg)
+        cap_of[key] = cap
+
+    charts: list[tuple[_BBox, _BBox, dict | None, dict | None]] = []  # (圖區聯集, 範圍, 圖說, 資料來源)
+    for key, regs in groups.items():
+        cap = cap_of[key]
+        reg = (min(r[0] for r in regs), min(r[1] for r in regs), max(r[2] for r in regs), max(r[3] for r in regs))
+        x0 = min(cap["x0"], reg[0]) - 4 if cap else reg[0] - _FIGB_PAD_X
+        x1 = reg[2] + _FIGB_PAD_X
+        if cap:  # 並排的下一張圖的圖說是右界
+            right = [
+                c["x0"] for c in captions
+                if c is not cap and abs(c["top"] - cap["top"]) < 6 and c["x0"] > cap["x0"]
+            ]
+            if right:
+                x1 = min(x1, min(right) - 4)
+        below = [
+            s for s in sources
+            if s["top"] >= reg[3] - 2 and s["top"] - reg[3] <= _FIGB_SOURCE_MAX_DIST and s["x0"] < x1 and s["x1"] > x0
+        ]
+        src = min(below, key=lambda s: s["top"]) if below else None
+        top = cap["top"] - 1 if cap else reg[1] - _FIGB_PAD_TOP
+        bottom = src["bottom"] + 1 if src else reg[3] + _FIGB_PAD_BOTTOM
+        # 下一張圖的圖說是下界（沒有資料來源行時，外擴會吃到下一張圖的圖說）
+        nxt = [
+            c["top"] for c in captions
+            if c is not cap and reg[3] <= c["top"] < bottom and c["x0"] < x1 and c["x1"] > x0
+        ]
+        if nxt:
+            bottom, src = min(nxt) - 1, None
+        charts.append((reg, (x0, top, x1, bottom), cap, src))
+
+    blocks: list[Block] = []
+    for order, (reg, extent, cap, src) in enumerate(charts):
+        others = [c[0] for c in charts if c[0] is not reg]
+        mine = [
+            w for w in free
+            if _inside(w, extent) and not (not _inside(w, reg) and any(_inside(w, o) for o in others))
+        ]
+        made = _figure_text(cap, src, mine, reg, page_no)
+        if made is None:
+            continue
+        blocks.append(Block(type="figure", page_no=page_no, order=order, bbox=extent, text=made[0]))
+    return blocks
+
+
 # ── 型別分類 ────────────────────────────────────────────────────────────────
 
 
@@ -925,17 +1288,20 @@ def _mark_repeated_headers_footers(pages: list[Page]) -> list[Page]:
                 elif b.bbox[1] >= _FOOTER_BAND * p.height:
                     new_type = "footer"
             blocks.append(b if new_type == b.type else Block(**{**b.__dict__, "type": new_type}))
-        out.append(Page(p.page_no, p.width, p.height, tuple(blocks), p.failed, p.error))
+        out.append(Page(p.page_no, p.width, p.height, tuple(blocks), p.failed, p.error, p.figures))
     return out
 
 
 # ── 主入口 ──────────────────────────────────────────────────────────────────
 
 
-def _page_blocks(page: Any, page_no: int) -> tuple[tuple[Block, ...], dict[str, int]]:
-    """一頁 → (Block, 統計)。統計鍵：words_raw、words_merged、chart_words_dropped、
-    tables_suspect、tables_retried、tables_rejected；由 `extract_document` 加總進
-    `Document.meta["layout"]`，`quality.measure` 再寫進 quality_flags。"""
+def _page_blocks(page: Any, page_no: int) -> tuple[tuple[Block, ...], dict[str, int], tuple[Block, ...]]:
+    """一頁 → (Block, 統計, 圖表區塊)。統計鍵：words_raw、words_merged、chart_words_dropped、
+    tables_suspect、tables_retried、tables_rejected、figure_blocks；由 `extract_document` 加總進
+    `Document.meta["layout"]`，`quality.measure` 再寫進 quality_flags。
+
+    圖表區塊（§13）與正文區塊是兩條互不影響的產出：前者算壞了（拋例外）只記 log、回空，
+    不可以讓這一頁的正文跟著失敗。"""
     width = float(page.width)
     height = float(page.height)
     stats: dict[str, int] = {}
@@ -957,6 +1323,12 @@ def _page_blocks(page: Any, page_no: int) -> tuple[tuple[Block, ...], dict[str, 
             continue
         body_words.append(w)
     stats["chart_words_dropped"] = dropped
+    try:
+        figure_blocks = tuple(_figure_blocks(words, table_boxes, figures, page_no))
+    except Exception as exc:  # 圖表區塊是加值，不可以擋住正文
+        logger.warning("figure blocks failed on page %d: %s", page_no, exc)
+        figure_blocks = ()
+    stats["figure_blocks"] = len(figure_blocks)
 
     sizes = [float(w.get("size") or 0.0) for w in body_words if w.get("size")]
     med_size = statistics.median(sizes) if sizes else 0.0
@@ -1057,7 +1429,7 @@ def _page_blocks(page: Any, page_no: int) -> tuple[tuple[Block, ...], dict[str, 
         order += 1
 
     blocks.sort(key=lambda b: b.sort_key)
-    return tuple(blocks), stats
+    return tuple(blocks), stats, figure_blocks
 
 
 def extract_document(path: str | Path) -> Document:
@@ -1074,9 +1446,9 @@ def extract_document(path: str | Path) -> Document:
         with pdfplumber.open(str(path)) as pdf:
             for i, page in enumerate(pdf.pages, start=1):
                 try:
-                    blocks, stats = _page_blocks(page, i)
+                    blocks, stats, figure_blocks = _page_blocks(page, i)
                     layout_stats.update(stats)
-                    pages.append(Page(i, float(page.width), float(page.height), blocks))
+                    pages.append(Page(i, float(page.width), float(page.height), blocks, figures=figure_blocks))
                 except Exception as exc:
                     # 現況是 `except Exception: continue`——整頁無聲消失。
                     # 這裡把它留成一筆可查詢的失敗（診斷 #2）。
