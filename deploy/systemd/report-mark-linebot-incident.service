@@ -27,8 +27,7 @@ Environment=INCIDENT_MONITOR_COMPONENT=linebot_monitor
 # `handler.lock` 與 `probe_observation.state` 是固定檔名——共用同一個目錄會讓
 # 兩個實例互相覆寫觀測快取，症狀是「A 元件的探針結果被當成 B 元件的」。
 Environment=INCIDENT_STATE_DIR=/home/kashionz/projects/report-mark/data/.incidents-linebot
-# 探針的 OnBootSec 是 5 分鐘（比 web 那組的 2 分鐘長，要等 Windows 側的看門狗），
-# 所以開機後的合理空窗也要跟著放寬：300 + 90(探針最壞耗時) ≈ 390，取 480。
+# 探針在偶數分鐘的 :12、事件處理在奇數分鐘的 :57 觸發（兩支 timer 都是 OnCalendar）。timer 啟用後最晚 120 + 1（AccuracySec）+ 90（探針最壞耗時）＝ 211 秒有第一筆觀測；取 480，留餘裕。
 Environment=INCIDENT_BOOTSTRAP_SECONDS=480
 ExecStart=/usr/bin/bash -c 'exec /usr/bin/bash "${REPORT_MARK_ROOT:?set REPORT_MARK_ROOT in /etc/default/report-mark-sync}/scripts/incident_handler.sh"'
 TimeoutStartSec=60

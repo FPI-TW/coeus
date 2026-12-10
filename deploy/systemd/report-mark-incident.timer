@@ -2,22 +2,13 @@
 Description=每 2 分鐘消費健康探針結果並維護事件狀態
 
 [Timer]
-# 比 report-mark-health.timer 晚 1 分鐘起跑，讓每一輪探測結果都有機會先落地
-# 再被消費。不是正確性需求（狀態機以 ExecMainExitTimestampMonotonic 判斷新觀測，
-# 錯開與否都不會重複計數），只是讓 journal 的時序讀起來符合因果。
-OnBootSec=3min
-OnUnitActiveSec=2min
-# 與 report-mark-health.timer 同樣刻意不設 Persistent=true：錯過的事件判定沒有
-# 補跑價值（狀態要的是「現在」），且開機補跑正是最容易誤報的時刻。
-# 同樣不設 RandomizedDelaySec：抖動只會讓通知延遲不可預測。
-AccuracySec=10s
-
-# **刻意加抖動，與 P4 的 health timer 不同。** P4 不加是為了讓偵測延遲可預測；
-# 這裡加是為了避免兩個同為 2 分鐘週期的 timer 系統性地落在同一秒——2026-08-19
-# 實測到那件事真的發生（兩者連續數輪皆同秒觸發），使 P5 有一半機率讀到 P4
-# 執行中的空觀測。腳本已能正確判別 in_flight，這一行是縱深防禦：讓相位盡快分開，
-# 減少白跑的輪次。
-RandomizedDelaySec=20s
+# 奇數分鐘的 :48＝探針（report-mark-health.timer，偶數分鐘的 :03）觸發後 105 秒。探針最晚在
+# 偶數分鐘的 :03 後 AccuracySec(1)＋TimeoutStartSec(90)＝91 秒結束，所以這裡觸發時探針一定已經跑完（還有 14 秒）、
+# 讀到的是剛完成的那一筆；自己最晚 1 秒內啟動，離下一輪探針還有 14 秒。
+# **刻意用牆上時鐘（OnCalendar）**：相位不隨 timer 何時啟用而變（理由見 report-mark-health.timer）。
+OnCalendar=*-*-* *:01/2:48
+# **刻意不設 Persistent=true 與 RandomizedDelaySec**：補跑一輪舊的消費沒有意義；抖動會吃掉上面算好的間距。
+AccuracySec=1s
 
 [Install]
 WantedBy=timers.target

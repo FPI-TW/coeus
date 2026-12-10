@@ -449,7 +449,7 @@ class ProbeContractTests(unittest.TestCase):
                 timeout = int(_directives(service, "TimeoutStartSec")[0])
                 self.assertGreater(timeout, worst)
                 self.assertLess(timeout, 120)
-                self.assertEqual(_directives(timer, "OnUnitActiveSec"), ["2min"])
+                self.assertRegex(_directives(timer, "OnCalendar")[0], r"\*-\*-\* \*:00/2:\d{2}")  # 每 2 分鐘
                 self.assertEqual(_directives(timer, "Persistent"), [])
                 self.assertIn(f"scripts/check_{kind}_health.sh", _directives(service, "ExecStart")[0])
 

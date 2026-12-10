@@ -2,11 +2,16 @@
 Description=每 2 分鐘探測安全事件狀態（/healthz/security）
 
 [Timer]
-# 開機後等 web 起來（含 BGE-M3 預熱）再開始探測，免得第一輪只拿到「連不上」。
-OnBootSec=5min
-OnUnitActiveSec=2min
-# **刻意不設 Persistent=true**：錯過的探測沒有補跑價值——狀態是「此刻」的性質。
-# 2 分鐘與 AccuracySec=10s 與其他探針一致：incident_handler.sh 的過期與信任窗門檻是照這個週期校準的。
+# 偶數分鐘的 :25。
+# **刻意用牆上時鐘（OnCalendar），不用 OnBootSec／OnUnitActiveSec**：後者的相位取決於 timer 何時被啟用，
+# 探針與事件處理一起 `enable --now`／`restart` 就會同相位——探針還在跑時事件處理只讀得到「執行中」，
+# 觀測永遠不更新（監控失明）。
+# 事件處理（report-mark-security-incident.timer）固定在奇數分鐘的 :55，兩者的相位與安裝、重啟的時間點無關。
+# 各組探針的秒數彼此錯開，不擠在同一秒。改這裡要連那一支一起看（tests/test_deploy_units.py 守間距）。
+OnCalendar=*-*-* *:00/2:25
+# **刻意不設 Persistent=true**：錯過的探測沒有補跑價值——狀態是「此刻」的性質，不是待辦事項。
+# **刻意不設 RandomizedDelaySec**：抖動只會讓偵測延遲不可預測，還會吃掉與事件處理之間算好的間距。
+# 2 分鐘與 AccuracySec=10s：incident_handler.sh 的過期與信任窗門檻是照這個週期校準的。
 AccuracySec=10s
 
 [Install]

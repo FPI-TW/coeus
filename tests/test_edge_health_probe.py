@@ -182,8 +182,7 @@ class EdgeProbeStaticTests(unittest.TestCase):
         timeout = int(_directives(SERVICE, "TimeoutStartSec")[0])
         # 3 × 10 秒逾時 ＋ 2 × 15 秒等待 ＋ origin 5 秒
         self.assertGreater(timeout, 3 * 10 + 2 * 15 + 5)
-        interval = _directives(TIMER, "OnUnitActiveSec")[0]
-        self.assertEqual(interval, "2min")
+        self.assertRegex(_directives(TIMER, "OnCalendar")[0], r"\*-\*-\* \*:00/2:\d{2}")  # 每 2 分鐘
         self.assertLess(timeout, 120)
 
     def test_incident_unit_points_at_edge_probe_with_own_state_dir(self) -> None:

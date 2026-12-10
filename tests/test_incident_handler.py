@@ -879,8 +879,7 @@ class SystemdContractTests(unittest.TestCase):
 
     def test_timeout_is_strictly_below_timer_interval(self):
         timeout = int(_directives(SERVICE, "TimeoutStartSec")[0])
-        interval = _directives(TIMER, "OnUnitActiveSec")[0]
-        seconds = int(interval.rstrip("min")) * 60
+        seconds = _calendar_period(TIMER)
         self.assertLess(timeout, seconds)
 
     def test_timer_is_not_persistent(self):
@@ -1195,10 +1194,10 @@ class MonitorSignalTests(unittest.TestCase):
         self.assertIn("INCIDENT_BOOTSTRAP_SECONDS", src, "harness.run() 必須明確宣告空窗上限")
         self.assertIn("setdefault", src, "必須是 setdefault，讓個別測試仍可覆蓋")
 
-    def test_timer_has_jitter_to_avoid_systematic_collision(self):
-        """P5 的 timer 必須帶抖動：與 P4 同為 2 分鐘週期，實測會系統性同秒觸發。"""
-        vals = _directives(TIMER, "RandomizedDelaySec")
-        self.assertTrue(vals, "缺 RandomizedDelaySec，兩個 timer 會維持同相位")
+    def test_timer_phase_is_fixed_instead_of_jittered(self):
+        """P5 與 P4 同為 2 分鐘週期：相位釘在牆上時鐘錯開（間距由 tests/test_deploy_units.py 守），不靠抖動碰運氣。"""
+        self.assertEqual(len(_directives(TIMER, "OnCalendar")), 1)
+        self.assertEqual(_directives(TIMER, "RandomizedDelaySec"), [], "抖動會吃掉與探針之間算好的間距")
 
     # ── web 事件與監控事件互不干擾 ───────────────────────────────────────
     def test_web_and_monitor_incidents_coexist(self):
@@ -2448,16 +2447,22 @@ def _handler_float_default(name: str) -> float:
     return float(m.group(1))
 
 
+def _calendar_period(path) -> int:
+    """`OnCalendar=*-*-* *:MM/N:SS` 的週期（秒）。只認這一種寫法，其餘直接失敗。"""
+    (spec,) = _directives(path, "OnCalendar")
+    m = re.fullmatch(r"\*-\*-\* \*:\d{2}/(\d+):\d{2}", spec)
+    assert m, f"{path.name} 不認得的 OnCalendar：{spec}"
+    return int(m.group(1)) * 60
+
+
 def _worst_timer_interval(path) -> int:
     """一支 timer 兩次觸發之間的最壞間隔（秒）。
 
-    `OnUnitActiveSec` 是基準；`RandomizedDelaySec` 會往後推；`AccuracySec` 是
+    `OnCalendar` 的週期是基準；`RandomizedDelaySec` 會往後推；`AccuracySec` 是
     systemd 允許的合併誤差，同樣往後推。**沒宣告的 directive 一律算 0**——
     `_directives()` 會略過註解，所以「註解說明為什麼不設 X」不會被誤算成有設。
     """
-    base = _directives(path, "OnUnitActiveSec")
-    assert base, f"{path.name} 沒有 OnUnitActiveSec，這條守門的前提不成立"
-    total = _systemd_seconds(base[0])
+    total = _calendar_period(path)
     for key in ("RandomizedDelaySec", "AccuracySec"):
         vals = _directives(path, key)
         if vals:

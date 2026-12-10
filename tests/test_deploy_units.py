@@ -215,5 +215,91 @@ class UploadUnitTests(unittest.TestCase):
         self.assertRegex(py, r"(?m)^RC_LLM_CONFIG = 3\b")
 
 
+def _seconds(path: Path, key: str) -> int:
+    """只收純秒數（`60`、`10s`）；unit 改用別的寫法時這裡要跟著認。"""
+    (value,) = _directives(path, key)
+    m = re.fullmatch(r"(\d+)s?", value)
+    if not m:
+        raise ValueError(f"{path.name} 的 {key} 不是秒數：{value}")
+    return int(m.group(1))
+
+
+def _period_and_offset(timer: Path) -> tuple[int, int]:
+    """`OnCalendar=*-*-* *:MM/N:SS` → （週期秒數, 每個週期內的觸發秒數）。只認這一種寫法，其餘直接失敗。"""
+    (spec,) = _directives(timer, "OnCalendar")
+    m = re.fullmatch(r"\*-\*-\* \*:(\d{2})/(\d+):(\d{2})", spec)
+    if not m:
+        raise ValueError(f"{timer.name} 不認得的 OnCalendar：{spec}")
+    minute, step, second = (int(g) for g in m.groups())
+    if 60 % step or minute >= step:
+        raise ValueError(f"{timer.name} 的 OnCalendar 在整點前後不等距：{spec}")
+    return step * 60, minute * 60 + second
+
+
+def _probe_incident_pairs() -> list[tuple[Path, Path, Path]]:
+    """每一組「探針＋事件處理」→（探針 service, 探針 timer, 事件處理 timer）。
+
+    從 `*incident.service` 的 `INCIDENT_PROBE_UNIT`／`INCIDENT_TIMER_UNIT` 找出它消費的探針；沒設的那一支
+    （web）吃 scripts/incident_handler.sh 的預設值。新增一組時自動納入，不必回來改這裡。"""
+    pairs = []
+    for service in sorted(SYSTEMD_DIR.glob("report-mark-*incident.service")):
+        env = dict(v.split("=", 1) for v in _directives(service, "Environment") if v.startswith("INCIDENT_"))
+        probe_service = SYSTEMD_DIR / env.get("INCIDENT_PROBE_UNIT", "report-mark-health.service")
+        probe_timer = SYSTEMD_DIR / env.get("INCIDENT_TIMER_UNIT", "report-mark-health.timer")
+        pairs.append((probe_service, probe_timer, service.with_suffix(".timer")))
+    return pairs
+
+
+class ProbeIncidentTimerPhaseTests(unittest.TestCase):
+    """每一組「探針＋事件處理」的 timer 相位固定錯開，與 timer 何時被啟用無關。
+
+    2026-12-10：rerank 那組的兩支 timer 被一起 `enable --now`，`OnBootSec`／`OnUnitActiveSec` 的相位於是相同；
+    事件處理每一輪都在探針還在跑時觸發、只讀得到「執行中」，觀測 10 小時沒更新（監控失明），真的故障也發不出去。
+    相位釘在牆上時鐘（`OnCalendar`）之後，怎麼安裝、重啟都不會同相位。"""
+
+    def test_every_incident_unit_is_paired_with_existing_timers(self):
+        pairs = _probe_incident_pairs()
+        self.assertGreaterEqual(len(pairs), 8)
+        for probe_service, probe_timer, incident_timer in pairs:
+            for unit in (probe_service, probe_timer, incident_timer):
+                self.assertTrue(unit.is_file(), unit.name)
+        probe_timers = [t.name for _, t, _ in pairs]
+        self.assertEqual(len(probe_timers), len(set(probe_timers)), "兩組事件處理不得消費同一支探針")
+
+    def test_timers_fire_on_wall_clock_only(self):
+        """只用 OnCalendar：沒有相對於開機／啟用時間的觸發，不加隨機延遲，也不補跑。"""
+        for _, probe_timer, incident_timer in _probe_incident_pairs():
+            for timer in (probe_timer, incident_timer):
+                with self.subTest(timer=timer.name):
+                    self.assertEqual(len(_directives(timer, "OnCalendar")), 1)
+                    for key in ("OnBootSec", "OnStartupSec", "OnActiveSec", "OnUnitActiveSec", "OnUnitInactiveSec",
+                                "RandomizedDelaySec", "Persistent"):
+                        self.assertEqual(_directives(timer, key), [], key)
+
+    def test_incident_never_fires_while_probe_may_still_run(self):
+        """事件處理觸發時同一輪探針一定已經跑完，啟動時離下一輪探針也還有餘裕（兩段各至少 10 秒）。
+
+        探針最晚在名目時間後 AccuracySec 啟動、再 TimeoutStartSec 被 systemd 收掉；事件處理最早在自己的名目時間
+        觸發、最晚再 AccuracySec 啟動，啟動後要在下一輪探針開始前讀完狀態。"""
+        for probe_service, probe_timer, incident_timer in _probe_incident_pairs():
+            with self.subTest(incident=incident_timer.name):
+                period, probe_at = _period_and_offset(probe_timer)
+                incident_period, incident_at = _period_and_offset(incident_timer)
+                self.assertEqual(incident_period, period, "週期不同，相位會漂移")
+                # 事件處理落在探針之後的同一個週期內（跨過週期邊界時往後推一個週期）
+                incident_at += period if incident_at <= probe_at else 0
+                probe_done_by = (
+                    probe_at + _seconds(probe_timer, "AccuracySec") + _seconds(probe_service, "TimeoutStartSec")
+                )
+                self.assertGreaterEqual(incident_at - probe_done_by, 10, "事件處理離探針的最晚結束時間不到 10 秒")
+                incident_started_by = incident_at + _seconds(incident_timer, "AccuracySec")
+                self.assertGreaterEqual(probe_at + period - incident_started_by, 10, "事件處理離下一輪探針不到 10 秒")
+
+    def test_probes_do_not_all_fire_in_the_same_second(self):
+        """各組探針的秒數錯開，不擠在同一秒。"""
+        offsets = {t.name: _period_and_offset(t) for _, t, _ in _probe_incident_pairs()}
+        self.assertEqual(len(set(offsets.values())), len(offsets), offsets)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -22,7 +22,7 @@ Environment=INCIDENT_MONITOR_COMPONENT=edge_monitor
 # **狀態目錄必須與其他組分開**：`handler.lock` 與 `probe_observation.state` 是固定檔名，
 # 共用目錄會讓實例互相覆寫觀測快取。
 Environment=INCIDENT_STATE_DIR=/home/kashionz/projects/report-mark/data/.incidents-edge
-# 探針 OnBootSec=5min，開機後的合理空窗 300 + 90（探針最壞耗時）≈ 390，取 480（同 LineBot 那組）。
+# 探針在偶數分鐘的 :09、事件處理在奇數分鐘的 :54 觸發（兩支 timer 都是 OnCalendar）。timer 啟用後最晚 120 + 1（AccuracySec）+ 90（探針最壞耗時）＝ 211 秒有第一筆觀測；取 480，留餘裕。
 Environment=INCIDENT_BOOTSTRAP_SECONDS=480
 # **邊緣探針的 exit 3 是 hold（不開也不關），不是健康。** 3＝「對外失敗，但本機 origin
 # 也不健康」，那是 web 元件的事件，這一組判不出邊緣層本身好不好。handler 預設把 3 當

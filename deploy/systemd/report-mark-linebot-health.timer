@@ -1,16 +1,19 @@
 [Unit]
-Description=每 2 分鐘探測 LineBot 健康（Windows 側 :8000 的 /health）
+Description=每 2 分鐘探測LineBot 健康（Windows 側 :8000 的 /health）
 
 [Timer]
-# 開機後給 Windows 側的工作排程器與看門狗時間把 bot 拉起來再開始探測。
-# 看門狗是登入後 30 秒觸發、之後每 5 分鐘一次，所以 5 分鐘是合理的起步等待。
-OnBootSec=5min
-OnUnitActiveSec=2min
-# **刻意不設 Persistent=true**：錯過的健康檢查沒有補跑價值——健康是「此刻」的
-# 性質，不是待辦事項。而且它會在開機瞬間立刻補跑一次，那正是最容易誤報的時刻。
-# **刻意不設 RandomizedDelaySec**：對 2 分鐘的探針，抖動只會讓偵測延遲變得
-# 不可預測，換不到任何東西。
-AccuracySec=10s
+# 偶數分鐘的 :12。
+# **刻意用牆上時鐘（OnCalendar），不用 OnBootSec／OnUnitActiveSec**：後者的相位取決於 timer 何時被啟用，
+# 探針與事件處理一起 `enable --now`／`restart` 就會同相位——探針還在跑時事件處理只讀得到「執行中」，
+# 觀測永遠不更新（監控失明）。
+# 事件處理（report-mark-linebot-incident.timer）固定在奇數分鐘的 :57，兩者的相位與安裝、重啟的時間點無關。
+# 各組探針的秒數彼此錯開，不擠在同一秒。改這裡要連那一支一起看（tests/test_deploy_units.py 守間距）。
+OnCalendar=*-*-* *:00/2:12
+# **刻意不設 Persistent=true**：錯過的探測沒有補跑價值——狀態是「此刻」的性質，不是待辦事項。
+# **刻意不設 RandomizedDelaySec**：抖動只會讓偵測延遲不可預測，還會吃掉與事件處理之間算好的間距。
+# AccuracySec=1s（不是其他探針的 10s）：這支探針的 TimeoutStartSec 是 90 秒，10 秒的觸發誤差會讓
+# 「探針最晚結束 → 事件處理 → 下一輪探針」在 120 秒的週期裡排不進兩段各 10 秒以上的間距。
+AccuracySec=1s
 
 [Install]
 WantedBy=timers.target

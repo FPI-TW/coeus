@@ -2,12 +2,18 @@
 Description=每 2 分鐘探測對外邊緣健康（對外網址的 /healthz）
 
 [Timer]
-# 開機後要等 Docker Desktop 把 nginx 與 cloudflared 容器拉起來、隧道連上，比 web 那組
-# （2 分鐘）久；取 5 分鐘，與 LineBot 那組相同。
-OnBootSec=5min
-OnUnitActiveSec=2min
-# 刻意不設 Persistent=true 與 RandomizedDelaySec，理由同 report-mark-health.timer。
-AccuracySec=10s
+# 偶數分鐘的 :09。
+# **刻意用牆上時鐘（OnCalendar），不用 OnBootSec／OnUnitActiveSec**：後者的相位取決於 timer 何時被啟用，
+# 探針與事件處理一起 `enable --now`／`restart` 就會同相位——探針還在跑時事件處理只讀得到「執行中」，
+# 觀測永遠不更新（監控失明）。
+# 事件處理（report-mark-edge-incident.timer）固定在奇數分鐘的 :54，兩者的相位與安裝、重啟的時間點無關。
+# 各組探針的秒數彼此錯開，不擠在同一秒。改這裡要連那一支一起看（tests/test_deploy_units.py 守間距）。
+OnCalendar=*-*-* *:00/2:09
+# **刻意不設 Persistent=true**：錯過的探測沒有補跑價值——狀態是「此刻」的性質，不是待辦事項。
+# **刻意不設 RandomizedDelaySec**：抖動只會讓偵測延遲不可預測，還會吃掉與事件處理之間算好的間距。
+# AccuracySec=1s（不是其他探針的 10s）：這支探針的 TimeoutStartSec 是 90 秒，10 秒的觸發誤差會讓
+# 「探針最晚結束 → 事件處理 → 下一輪探針」在 120 秒的週期裡排不進兩段各 10 秒以上的間距。
+AccuracySec=1s
 
 [Install]
 WantedBy=timers.target
