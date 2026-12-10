@@ -373,6 +373,7 @@ exclude = [
   "tests/test_feed_health_probe.py",
   "tests/test_framework_branding.py",
   "tests/test_incident_handler.py",
+  "tests/test_linebot_health_probe.py",
   "tests/test_load_observations.py",
   "tests/test_oneshot_verification.py",
   "tests/test_ops_agent_units.py",

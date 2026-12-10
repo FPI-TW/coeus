@@ -116,7 +116,9 @@ class ContainerProbeTests(unittest.TestCase):
     def run_probe(self, **env_extra) -> subprocess.CompletedProcess:
         env = dict(os.environ)
         env.update({"DOCKER_BIN": str(self.docker.bin), "HEALTH_STREAK_DIR": str(self.streaks),
-                    "CONTAINER_HEALTH_RETRY_WAIT": "0", "CONTAINER_HEALTH_TIMEOUT": "5"})
+                    "CONTAINER_HEALTH_RETRY_WAIT": "0", "CONTAINER_HEALTH_TIMEOUT": "5",
+                    # 開機寬限預設關掉（剛開機的 CI runner 會落在寬限內）；寬限的案例自己開
+                    "CONTAINER_BOOT_GRACE": "0"})
         env.update(env_extra)
         return subprocess.run(["bash", str(CONTAINER_PROBE)], capture_output=True, text=True, env=env, timeout=60)
 
@@ -274,6 +276,67 @@ class _Proc:
                 f.unlink(missing_ok=True)
 
 
+class ContainerProbeBootGraceTests(unittest.TestCase):
+    """開機寬限：主機開機未滿 CONTAINER_BOOT_GRACE 秒時，確認的失敗回 3（hold）；全部在跑照常回 0。"""
+
+    setUp = ContainerProbeTests.setUp
+    run_probe = ContainerProbeTests.run_probe
+
+    def _grace(self, uptime: str, grace: str = "300") -> dict:
+        f = self.root / "uptime"
+        f.write_text(f"{uptime} 99.00\n", encoding="utf-8")
+        return {"CONTAINER_BOOT_GRACE": grace, "HEALTH_UPTIME_FILE": str(f)}
+
+    def test_critical_down_inside_grace_is_hold(self):
+        self.docker.set({"report-mark-postgres": "running", "deploy-nginx-1": "exited",
+                         "deploy-cloudflared-1": "running", "report-mark-clamav": "running"})
+        p = self.run_probe(**self._grace("75.30"))
+        self.assertEqual(p.returncode, EXIT_PENDING, p.stdout + p.stderr)
+        out = parse(p.stdout)
+        self.assertEqual((out["status"], out["down"], out["reason"]),
+                         ("boot_grace", "nginx:exited", "uptime_75s_lt_300s"))
+
+    def test_docker_unavailable_inside_grace_is_hold_even_when_confirmed(self):
+        """Docker Desktop 還沒起來：連續 2 輪本來要回 4，寬限內仍是 hold。"""
+        self.docker.set({}, mode="down")
+        env = self._grace("200.00")
+        self.assertEqual(self.run_probe(**env).returncode, EXIT_PENDING)
+        p = self.run_probe(**env)
+        self.assertEqual(p.returncode, EXIT_PENDING, p.stdout + p.stderr)
+        self.assertEqual(parse(p.stdout)["status"], "boot_grace")
+
+    def test_all_running_inside_grace_is_ok(self):
+        p = self.run_probe(**self._grace("75.30"))
+        self.assertEqual(p.returncode, EXIT_OK, p.stdout + p.stderr)
+        self.assertEqual(parse(p.stdout)["status"], "ok")
+
+    def test_critical_down_after_grace_alerts(self):
+        self.docker.set({"report-mark-postgres": "running", "deploy-nginx-1": "exited",
+                         "deploy-cloudflared-1": "running", "report-mark-clamav": "running"})
+        p = self.run_probe(**self._grace("300.00"))
+        self.assertEqual(p.returncode, EXIT_CRITICAL, p.stdout + p.stderr)
+
+    def test_streak_keeps_counting_inside_grace(self):
+        """寬限不重置連續失敗次數：supporting 的容器在寬限內失敗 3 輪，寬限一過的那一輪就回 9。"""
+        self.docker.set({"report-mark-postgres": "running", "deploy-nginx-1": "running",
+                         "deploy-cloudflared-1": "running", "report-mark-clamav": "exited"})
+        env = self._grace("60.00")
+        codes = [self.run_probe(**env).returncode for _ in range(3)]
+        self.assertEqual(codes, [EXIT_PENDING] * 3)
+        p = self.run_probe(**self._grace("400.00"))
+        self.assertEqual(p.returncode, EXIT_DEGRADED, p.stdout + p.stderr)
+
+    def test_unreadable_uptime_alerts(self):
+        self.docker.set({"report-mark-postgres": "exited", "deploy-nginx-1": "running",
+                         "deploy-cloudflared-1": "running", "report-mark-clamav": "running"})
+        p = self.run_probe(CONTAINER_BOOT_GRACE="300", HEALTH_UPTIME_FILE=str(self.root / "nope"))
+        self.assertEqual(p.returncode, EXIT_CRITICAL, p.stdout + p.stderr)
+
+    def test_default_grace_matches_the_old_boot_delay(self):
+        self.assertIn('CONTAINER_BOOT_GRACE="${CONTAINER_BOOT_GRACE:-300}"',
+                      CONTAINER_PROBE.read_text(encoding="utf-8"))
+
+
 class HostProbeTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -342,6 +405,65 @@ class HostProbeTests(unittest.TestCase):
         self.assertEqual(p.returncode, EXIT_DEGRADED)
 
 
+class HostProbeBootGraceTests(unittest.TestCase):
+    """開機寬限：主機開機未滿 HOST_BOOT_GRACE 秒時，確認的越線回 3（hold）；都在門檻內照常回 0。
+
+    uptime 讀的是 HOST_PROC_ROOT 底下那一份（與 meminfo、pressure 同一棵樹）。
+    """
+
+    setUp = HostProbeTests.setUp
+    run_probe = HostProbeTests.run_probe
+
+    def _uptime(self, value: str) -> None:
+        (self.proc.dir / "uptime").write_text(f"{value} 99.00\n", encoding="utf-8")
+
+    def _breach_disk_twice(self, **env) -> subprocess.CompletedProcess:
+        """磁碟是 important：連續 2 輪才確認。回傳第二輪。"""
+        self.run_probe(HOST_DISK_MAX_PCT="0", **env)
+        return self.run_probe(HOST_DISK_MAX_PCT="0", **env)
+
+    def test_confirmed_breach_inside_grace_is_hold(self):
+        self._uptime("45.10")
+        p = self._breach_disk_twice()
+        self.assertEqual(p.returncode, EXIT_PENDING, p.stdout + p.stderr)
+        out = parse(p.stdout)
+        self.assertEqual((out["status"], out["reason"]), ("boot_grace", "uptime_45s_lt_120s"))
+        self.assertTrue(out["breached"].startswith("disk:"), out)
+
+    def test_confirmed_tooling_inside_grace_is_hold(self):
+        self._uptime("45.10")
+        self.proc.set(meminfo=False)
+        self.run_probe()
+        p = self.run_probe()
+        self.assertEqual(p.returncode, EXIT_PENDING, p.stdout + p.stderr)
+        self.assertEqual(parse(p.stdout)["status"], "boot_grace")
+
+    def test_within_thresholds_inside_grace_is_ok(self):
+        self._uptime("45.10")
+        p = self.run_probe()
+        self.assertEqual(p.returncode, EXIT_OK, p.stdout + p.stderr)
+        self.assertEqual(parse(p.stdout)["status"], "ok")
+
+    def test_confirmed_breach_after_grace_alerts(self):
+        self._uptime("120.00")
+        p = self._breach_disk_twice()
+        self.assertEqual(p.returncode, EXIT_DEGRADED, p.stdout + p.stderr)
+
+    def test_grace_length_is_configurable(self):
+        self._uptime("200.00")
+        p = self._breach_disk_twice(HOST_BOOT_GRACE="600")
+        self.assertEqual(p.returncode, EXIT_PENDING, p.stdout + p.stderr)
+        self.assertEqual(self.run_probe(HOST_DISK_MAX_PCT="0", HOST_BOOT_GRACE="0").returncode, EXIT_DEGRADED)
+
+    def test_missing_uptime_alerts(self):
+        """假的 /proc 樹沒有 uptime：判不出開機多久，照常告警。"""
+        p = self._breach_disk_twice()
+        self.assertEqual(p.returncode, EXIT_DEGRADED, p.stdout + p.stderr)
+
+    def test_default_grace_matches_the_old_boot_delay(self):
+        self.assertIn('HOST_BOOT_GRACE="${HOST_BOOT_GRACE:-120}"', HOST_PROBE.read_text(encoding="utf-8"))
+
+
 class TierDebounceThroughP5Tests(unittest.TestCase):
     """探針的退出碼餵進 P5（fake systemctl），驗端到端的告警形狀。P5 本身沒有任何去抖程式碼。"""
 
@@ -356,7 +478,8 @@ class TierDebounceThroughP5Tests(unittest.TestCase):
         self.docker.set(states)
         env = dict(os.environ)
         env.update({"DOCKER_BIN": str(self.docker.bin), "HEALTH_STREAK_DIR": str(Path(self.tmp.name) / "s"),
-                    "CONTAINER_HEALTH_RETRY_WAIT": "0", "CONTAINER_HEALTH_TARGETS": targets})
+                    "CONTAINER_HEALTH_RETRY_WAIT": "0", "CONTAINER_HEALTH_TARGETS": targets,
+                    "CONTAINER_BOOT_GRACE": "0"})
         code = subprocess.run(["bash", str(CONTAINER_PROBE)], capture_output=True, text=True, env=env,
                               timeout=60).returncode
         self.h.set_probe(code, result="success" if code in (0, 3) else "exit-code")

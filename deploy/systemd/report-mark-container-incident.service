@@ -24,7 +24,8 @@ Environment=INCIDENT_STATE_DIR=/home/kashionz/projects/report-mark/data/.inciden
 # 探針在偶數分鐘的 :06、事件處理在奇數分鐘的 :51 觸發（兩支 timer 都是 OnCalendar）。timer 啟用後最晚 120 + 1（AccuracySec）+ 90（探針最壞耗時）＝ 211 秒有第一筆觀測；取 480，留餘裕。
 Environment=INCIDENT_BOOTSTRAP_SECONDS=480
 # **探針的 exit 3 是依 tier 去抖的確認期：hold（不開也不關），不是健康。** 當健康會讓進行中的事件在
-# 另一個容器剛開始抖動的那一輪被 RESOLVED 關掉；當故障就等於沒有去抖。web 與 LineBot 兩組不設。
+# 另一個容器剛開始抖動的那一輪被 RESOLVED 關掉；當故障就等於沒有去抖。開機寬限內確認的失敗也回 3，同樣是 hold。
+# web 那組不設。
 Environment=INCIDENT_HOLD_EXIT_CODES=3
 # 事件投影的 journal 片段只擷取探針（容器自己的 log 在 docker logs，不在 journald）。
 ExecStart=/usr/bin/bash -c 'exec /usr/bin/bash "${REPORT_MARK_ROOT:?set REPORT_MARK_ROOT in /etc/default/report-mark-sync}/scripts/incident_handler.sh"'

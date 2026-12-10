@@ -11,6 +11,7 @@
 import os
 import re
 import subprocess
+import tempfile
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -24,6 +25,7 @@ TIMER = SYSTEMD_DIR / "report-mark-edge-health.timer"
 INCIDENT_SERVICE = SYSTEMD_DIR / "report-mark-edge-incident.service"
 
 EXIT_OK, EXIT_DOWN, EXIT_ORIGIN, EXIT_TOOLING = 0, 1, 3, 4
+EXIT_BOOT_GRACE = 3
 REQUIRED_FIELDS = ("ts", "component", "probe", "status", "http_code", "latency_ms", "attempts", "reason")
 
 
@@ -84,6 +86,8 @@ def run_probe(env_extra: dict) -> subprocess.CompletedProcess:
         "EDGE_HEALTH_RETRY_WAIT": "1",
         "EDGE_HEALTH_TIMEOUT": "2",
         "EDGE_ORIGIN_TIMEOUT": "2",
+        # 開機寬限預設關掉：剛開機的 CI runner 會落在寬限內，把下面的失敗案例全變成 hold。寬限的案例自己開。
+        "EDGE_BOOT_GRACE": "0",
     })
     env.update(env_extra)
     return subprocess.run(["bash", str(PROBE)], capture_output=True, text=True, env=env, timeout=60)
@@ -164,6 +168,77 @@ class EdgeProbeBehaviourTests(unittest.TestCase):
         self.assertEqual(parse(p.stdout)["attempts"], "2")
 
 
+class EdgeProbeBootGraceTests(unittest.TestCase):
+    """開機寬限：主機開機未滿 EDGE_BOOT_GRACE 秒時，探測失敗回 3（hold）；成功照常回 0。
+
+    timer 釘在牆上時鐘、不等開機；重開機後容器與隧道還沒起來的頭幾分鐘不該開一則 FIRING 再 RESOLVED。
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.uptime = Path(self.tmp.name) / "uptime"
+
+    def _env(self, uptime: str | None, grace: str = "300") -> dict:
+        if uptime is not None:
+            self.uptime.write_text(f"{uptime} 1234.56\n", encoding="utf-8")
+        return {"EDGE_BOOT_GRACE": grace, "HEALTH_UPTIME_FILE": str(self.uptime)}
+
+    def test_failure_inside_grace_is_hold_and_skips_origin(self) -> None:
+        with _Server(502) as edge, _Server(200) as origin:
+            p = run_probe({"EDGE_HEALTH_URL": edge.url, "EDGE_ORIGIN_URL": origin.url, **self._env("42.17")})
+        self.assertEqual(p.returncode, EXIT_BOOT_GRACE, p.stdout + p.stderr)
+        out = parse(p.stdout)
+        self.assertEqual((out["status"], out["reason"], out["http_code"]),
+                         ("boot_grace", "uptime_42s_lt_300s", "502"))
+        self.assertEqual(origin.hits, 0, "寬限內不論歸到哪一類都是 hold，不必再打 origin")
+
+    def test_no_http_response_inside_grace_is_hold(self) -> None:
+        """隧道還沒連上、DNS 還沒好：本來是 4（WARNING），寬限內同樣 hold。"""
+        with _Server(200) as origin:
+            p = run_probe({"EDGE_HEALTH_URL": _closed_url(), "EDGE_ORIGIN_URL": origin.url, **self._env("10.00")})
+        self.assertEqual(p.returncode, EXIT_BOOT_GRACE)
+        self.assertEqual(parse(p.stdout)["status"], "boot_grace")
+
+    def test_success_inside_grace_is_reported_normally(self) -> None:
+        """寬限只吸收失敗：對外已經回 200 就照常回 0，進行中的事件才關得掉。"""
+        with _Server(200) as edge, _Server(200) as origin:
+            p = run_probe({"EDGE_HEALTH_URL": edge.url, "EDGE_ORIGIN_URL": origin.url, **self._env("42.17")})
+        self.assertEqual(p.returncode, EXIT_OK, p.stderr)
+        self.assertEqual(parse(p.stdout)["status"], "ok")
+
+    def test_failure_after_grace_alerts(self) -> None:
+        for uptime in ("300.00", "86400.50"):
+            with self.subTest(uptime=uptime), _Server(502) as edge, _Server(200) as origin:
+                p = run_probe({"EDGE_HEALTH_URL": edge.url, "EDGE_ORIGIN_URL": origin.url, **self._env(uptime)})
+                self.assertEqual(p.returncode, EXIT_DOWN, p.stdout + p.stderr)
+                self.assertEqual(parse(p.stdout)["reason"], "edge_http_502")
+
+    def test_unreadable_uptime_or_disabled_grace_alerts(self) -> None:
+        """判不出開機多久（檔案不在、內容不是數字）或寬限寫壞：照常告警，不靜默。"""
+        cases = {
+            "檔案不在": self._env(None),
+            "不是數字": self._env("soon"),
+            "寬限 0": self._env("5.00", grace="0"),
+            "寬限不是數字": self._env("5.00", grace="five"),
+        }
+        for label, env in cases.items():
+            if label == "檔案不在":
+                self.uptime.unlink(missing_ok=True)
+            with self.subTest(label), _Server(502) as edge, _Server(200) as origin:
+                p = run_probe({"EDGE_HEALTH_URL": edge.url, "EDGE_ORIGIN_URL": origin.url, **env})
+                self.assertEqual(p.returncode, EXIT_DOWN, p.stdout + p.stderr)
+
+    def test_missing_url_is_not_absorbed(self) -> None:
+        """設定缺漏不會隨開機完成自己好，寬限內也要說出來。"""
+        p = run_probe({"EDGE_HEALTH_URL": "", **self._env("5.00")})
+        self.assertEqual(p.returncode, EXIT_TOOLING)
+        self.assertEqual(parse(p.stdout)["reason"], "edge_url_unset")
+
+    def test_default_grace_matches_the_old_boot_delay(self) -> None:
+        self.assertIn('EDGE_BOOT_GRACE="${EDGE_BOOT_GRACE:-300}"', PROBE.read_text(encoding="utf-8"))
+
+
 class EdgeProbeStaticTests(unittest.TestCase):
     def test_probe_does_not_depend_on_python(self) -> None:
         code = "\n".join(
@@ -209,10 +284,10 @@ class EdgeProbeStaticTests(unittest.TestCase):
         env = dict(v.split("=", 1) for v in _directives(INCIDENT_SERVICE, "Environment"))
         codes = env.get("INCIDENT_HOLD_EXIT_CODES", "").replace(",", " ").split()
         self.assertIn(str(EXIT_ORIGIN), codes)
-        # 反向：web 與 LineBot 兩組不得設（它們的 3 仍是健康）。容器與主機兩組的 3 是依 tier 去抖的確認期，
-        # 同樣設 hold（tests/test_container_host_probes.py 守），所以這裡只點名 web 與 LineBot。
-        for unit in (SYSTEMD_DIR / "report-mark-incident.service",
-                     SYSTEMD_DIR / "report-mark-linebot-incident.service"):
+        # 反向：web 那組不得設（它的 3 是啟動寬限，仍是健康）。容器與主機兩組的 3 是依 tier 去抖的確認期或
+        # 開機寬限（tests/test_container_host_probes.py 守），LineBot 那組的 3 是開機寬限
+        # （tests/test_linebot_health_probe.py 守），都設 hold，所以這裡只點名 web。
+        for unit in (SYSTEMD_DIR / "report-mark-incident.service",):
             with self.subTest(unit=unit.name):
                 self.assertEqual(
                     [v for v in _directives(unit, "Environment") if v.startswith("INCIDENT_HOLD_EXIT_CODES=")], []

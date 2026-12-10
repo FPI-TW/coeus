@@ -19,7 +19,7 @@ Environment=INCIDENT_TIMER_UNIT=report-mark-host-health.timer
 Environment=INCIDENT_COMPONENT=host
 Environment=INCIDENT_MONITOR_COMPONENT=host_monitor
 Environment=INCIDENT_STATE_DIR=/home/kashionz/projects/report-mark/data/.incidents-host
-# 探針的 exit 3＝確認期，hold（理由同 report-mark-container-incident.service）。
+# 探針的 exit 3＝確認期或開機寬限，hold（理由同 report-mark-container-incident.service）。
 Environment=INCIDENT_HOLD_EXIT_CODES=3
 ExecStart=/usr/bin/bash -c 'exec /usr/bin/bash "${REPORT_MARK_ROOT:?set REPORT_MARK_ROOT in /etc/default/report-mark-sync}/scripts/incident_handler.sh"'
 TimeoutStartSec=60

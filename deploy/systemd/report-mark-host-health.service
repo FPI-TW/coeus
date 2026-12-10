@@ -16,7 +16,8 @@ Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # REPORT_MARK_ROOT 與可選的 HOST_* 門檻、HEALTH_CONFIRM_* 旋鈕都在這裡。
 EnvironmentFile=-/etc/default/report-mark-sync
 ExecStart=/usr/bin/bash -c 'exec /usr/bin/bash "${REPORT_MARK_ROOT:?set REPORT_MARK_ROOT in /etc/default/report-mark-sync}/scripts/check_host_health.sh"'
-# 退出碼 3＝還在依 tier 去抖的確認期，**不是故障**（P5 那組把它當 hold）。
+# 退出碼 3＝還在依 tier 去抖的確認期，或主機開機未滿 HOST_BOOT_GRACE 秒（預設 120）時確認的越線，
+# **不是故障**（P5 那組把它當 hold）。
 SuccessExitStatus=3
 # 正常一秒內結束；df 每個路徑上限 10 秒（防卡在壞掉的掛載上）。嚴格小於 timer 的 120 秒間隔。
 TimeoutStartSec=60

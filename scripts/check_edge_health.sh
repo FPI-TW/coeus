@@ -30,17 +30,38 @@ EDGE_HEALTH_TIMEOUT="${EDGE_HEALTH_TIMEOUT:-10}"
 EDGE_HEALTH_RETRIES="${EDGE_HEALTH_RETRIES:-3}"
 EDGE_HEALTH_RETRY_WAIT="${EDGE_HEALTH_RETRY_WAIT:-15}"
 EDGE_ORIGIN_TIMEOUT="${EDGE_ORIGIN_TIMEOUT:-5}"
+# 開機寬限（秒）：主機開機後這段時間內**探測失敗**一律回 3（hold），不開事件。timer 釘在牆上時鐘、不等開機，
+# 而重開機後 Docker Desktop 要把 nginx 與 cloudflared 容器拉起來、隧道要連上，頭幾分鐘對外本來就還不通。
+# 只吸收失敗：寬限內對外回 200 照常回 0。設成 0 停用。
+EDGE_BOOT_GRACE="${EDGE_BOOT_GRACE:-300}"
+HEALTH_UPTIME_FILE="${HEALTH_UPTIME_FILE:-/proc/uptime}"   # 測試用：指到假的 uptime 檔
 
 # 退出碼契約（P5 依此分級：1 為 CRITICAL、4 為 WARNING、0 為健康；3 在 edge 實例是 hold
 # ——不開也不關，因為 origin 壞時判不出邊緣層本身好不好，見 edge incident unit 的註解）
 EXIT_OK=0        # 對外 /healthz 回 200
 EXIT_DOWN=1      # 拿到 HTTP 回應但不是 200，且本機 origin 健康＝邊緣層壞了（nginx／隧道）
 EXIT_ORIGIN=3    # 對外失敗，但本機 origin 也不健康＝web 自己壞了，由 web 元件負責（unit 需宣告 SuccessExitStatus=3）
+EXIT_BOOT_GRACE=3  # 對外失敗，但主機開機未滿 EDGE_BOOT_GRACE 秒：同樣是 hold（status=boot_grace）
 EXIT_TOOLING=4   # 探針判不出來：缺 curl、沒設網址，或對外請求連 HTTP 回應都沒拿到
 
 emit() {
     printf 'ts=%s component=edge probe=external_http status=%s http_code=%s latency_ms=%s attempts=%s reason=%s\n' \
         "$(date -Iseconds)" "$1" "$2" "$3" "$4" "$5"
+}
+
+# 開機寬限：主機開機未滿 EDGE_BOOT_GRACE 秒回 0（在寬限內），其餘回 1。uptime 讀不到、不是數字，或寬限設成 0／
+# 非數字，一律當作不在寬限內——判不出來時寧可照常告警，不靜默。
+UPTIME_S=-
+in_boot_grace() {
+    local up=""
+    case "$EDGE_BOOT_GRACE" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$EDGE_BOOT_GRACE" -gt 0 ] || return 1
+    [ -r "$HEALTH_UPTIME_FILE" ] || return 1
+    read -r up _ < "$HEALTH_UPTIME_FILE" || true
+    up="${up%%.*}"
+    case "$up" in ''|*[!0-9]*) return 1 ;; esac
+    UPTIME_S="$up"
+    [ "$up" -lt "$EDGE_BOOT_GRACE" ]
 }
 
 command -v curl >/dev/null 2>&1 || {
@@ -76,6 +97,14 @@ while [ "$attempt" -lt "$EDGE_HEALTH_RETRIES" ]; do
     fi
     [ "$attempt" -lt "$EDGE_HEALTH_RETRIES" ] && sleep "$EDGE_HEALTH_RETRY_WAIT"
 done
+
+# ── 開機寬限 ──────────────────────────────────────────────────────────────
+# 排在失敗歸因之前：寬限內不論歸到哪一類（1、3、4）都是 hold，不必再打 origin。
+# 設定缺漏（缺 curl、沒設網址）不在這裡——那不會隨開機完成自己好，上面已經照常回 4。
+if in_boot_grace; then
+    emit boot_grace "$code" "$elapsed_ms" "$attempt" "uptime_${UPTIME_S}s_lt_${EDGE_BOOT_GRACE}s"
+    exit "$EXIT_BOOT_GRACE"
+fi
 
 # ── 失敗歸因 ──────────────────────────────────────────────────────────────
 # origin 先壞：web 自己不健康時，對外一定也失敗（nginx 回 502／503）。那是 web 元件的事件，

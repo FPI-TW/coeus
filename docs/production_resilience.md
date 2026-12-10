@@ -464,7 +464,7 @@ sudo systemctl disable --now report-mark-health.timer
 
 探針最晚在名目時間後 `AccuracySec`＋`TimeoutStartSec` 秒結束，事件處理排在那之後至少 10 秒、自己最晚 `AccuracySec` 秒內啟動，離下一輪探針也至少 10 秒。所以事件處理每一輪讀到的都是剛跑完的那一筆，與兩支 timer 何時啟用、是否同時啟用、主機何時開機無關。`TimeoutStartSec` 是 90 秒的四組把 `AccuracySec` 收到 1 秒，120 秒的週期才排得進這兩段間距。`tests/test_deploy_units.py` 對每一組守這個間距；改任一支的時間、`AccuracySec` 或探針的 `TimeoutStartSec` 要連同組的另一支一起看。
 
-timer 不等開機後的暖機：開機後下一個偶數分鐘就跑第一輪探針。web 探針有啟動寬限（`HEALTH_GRACE`，退出碼 `3`），web 還連不上時 feed、security 探針回 `3`（hold）；其餘探針沒有開機寬限，被探的東西在第一輪之前還沒起來就會開事件，起來後送 RESOLVED。
+timer 不等開機後的暖機：開機後下一個偶數分鐘就跑第一輪探針。web 探針有啟動寬限（`HEALTH_GRACE`，退出碼 `3`），web 還連不上時 feed、security 探針回 `3`（hold）。edge、linebot、container、host 四支探針有開機寬限：主機開機（`/proc/uptime`）未滿寬限秒數時，檢查失敗回 `3`，各自的事件處理以 `INCIDENT_HOLD_EXIT_CODES=3` 當 hold（不開也不關）；檢查成功照常回 `0`，設定缺漏（沒設 `EDGE_HEALTH_URL`、門檻寫錯）照常回 `4`。寬限秒數在 `/etc/default/report-mark-sync` 覆寫，設 `0` 停用：`EDGE_BOOT_GRACE`、`LINEBOT_BOOT_GRACE`、`CONTAINER_BOOT_GRACE`（預設 300）、`HOST_BOOT_GRACE`（預設 120）。寬限那一輪的 journal 是 `status=boot_grace reason=…uptime_<秒>s_lt_<寬限>s`。
 
 重新安裝（unit 檔有更新）時，`daemon-reload` 之後要 `systemctl restart` 這些 timer 才會換成新的排程——對已經在跑的 timer 再下一次 `enable --now` 不會重新載入。
 
@@ -1106,11 +1106,12 @@ sudo systemctl disable --now report-mark-load-observations.timer   # 管理頁�
 
 | 探針 | 看什麼 | tier → 去抖 | 退出碼 |
 |---|---|---|---|
-| `scripts/check_container_health.sh` | catalog 的 PostgreSQL、nginx、cloudflared、ClamAV 是否 running（不是 unhealthy） | 前三者在 catalog 是 critical：單次執行內重試一次（間隔 15 秒）後確認就回 1；ClamAV 是 supporting（連續 3 輪才回 9，見「ClamAV（上傳掃描）」） | 0／1 CRITICAL／3 確認期／4 判不出來／9 WARNING |
+| `scripts/check_container_health.sh` | catalog 的 PostgreSQL、nginx、cloudflared、ClamAV 是否 running（不是 unhealthy） | 前三者在 catalog 是 critical：單次執行內重試一次（間隔 15 秒）後確認就回 1；ClamAV 是 supporting（連續 3 輪才回 9，見「ClamAV（上傳掃描）」） | 0／1 CRITICAL／3 確認期或開機寬限／4 判不出來／9 WARNING |
 | `scripts/check_host_health.sh` | 磁碟使用率 ≥ 90%（important，連續 2 輪）、MemAvailable < 5%、memory／io PSI full avg60 ≥ 10／30（supporting，連續 3 輪） | 門檻與理由在探針檔頭（保守初值） | 0／3／4／9 |
 
 **去抖做在探針、不在 P5**：探針記每個檢查項目的連續失敗次數（`data/.health-streaks/`），還在確認期回 3，
-P5 那兩組設 `INCIDENT_HOLD_EXIT_CODES=3`（不開也不關）。判不出來（docker 連不上、/proc 讀不到）連續 2 輪才回 4；
+P5 那兩組設 `INCIDENT_HOLD_EXIT_CODES=3`（不開也不關）。開機寬限內確認的失敗同樣回 3，連續失敗次數照記
+（見「探針與事件處理的觸發時間」）。判不出來（docker 連不上、/proc 讀不到）連續 2 輪才回 4；
 狀態目錄寫不進去時每筆失敗都算確認（寧可多吵也不靜默）。門檻與確認次數可在 `/etc/default/report-mark-sync`
 覆寫（`HOST_DISK_MAX_PCT`、`HOST_MEM_MIN_AVAIL_PCT`、`HOST_PSI_MEMORY_FULL_MAX`、`HOST_PSI_IO_FULL_MAX`、
 `HEALTH_CONFIRM_IMPORTANT`／`_SUPPORTING`／`_TOOLING`、`CONTAINER_HEALTH_TARGETS`）。
