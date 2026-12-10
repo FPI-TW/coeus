@@ -302,6 +302,7 @@ include = [
   "tests/test_server_startup.py",
   "tests/test_server_stats.py",
   "tests/test_signal_extract.py",
+  "tests/test_source_cap.py",
   "tests/test_spa_serving.py",
   "tests/test_sql_bind_casts.py",
   "tests/test_sql_index_hygiene.py",
@@ -357,6 +358,8 @@ exclude = [
   "eval/queryset-entity.json",
   "eval/queryset.json",
   "eval/ragas_questions.json",
+  # 廷豐語料的跨券商比較題集（選篇來源多樣性評測；題目與查證註記指名語料裡的券商與標的）
+  "eval/source_diversity_questions.json",
   # 只驗廷豐主機層的測試（unit、探針、事件、主機的維運代理 unit 與 catalog、polkit、sync 殼、信標、R2 inbox、主機監控、歸屬清單）
   "tests/test_alert_script.py",
   "tests/test_batch_freshness.py",

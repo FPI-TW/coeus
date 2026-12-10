@@ -1,0 +1,68 @@
+{
+  "version": 2,
+  "generated_at": "2026-12-10T16:40:00+08:00",
+  "count": 10,
+  "_note": "跨券商比較題集（選篇來源多樣性評測用，scripts/eval_source_diversity.py 與 run_ragas.py --dataset）。來源查證：2026-12-10 在測試環境語料以 SQL 逐題確認，近 180 天內 stock_targets 含該標的的研報至少來自 5 個 research_report.source——2330 台積電 10 個、2454 聯發科 8、2308 台達電 7（kgi 84、yuanta 6）、2317 鴻海 6、2408 南亞科 9、3711 日月光投控 6（kgi 76、sinopac 14）、3008 大立光 9、3017 奇鋐 5、3037 欣興 6。各標的都以 kgi 篇數最多（佔五到八成）。q001 另以內文同時含「台積電」「2027」「資本支出」查過：7 個以上來源，其中近 180 天只有 kgi、yuanta、sinopac、citic。",
+  "questions": [
+    {
+      "id": "q001",
+      "question": "台積電 2027 年的資本支出，各家券商怎麼看？",
+      "filters": {},
+      "scope": "corpus_qa"
+    },
+    {
+      "id": "q002",
+      "question": "各家券商對台積電的目標價與評等有何不同？",
+      "filters": {},
+      "scope": "corpus_qa"
+    },
+    {
+      "id": "q003",
+      "question": "各家券商對聯發科的營運展望與目標價怎麼看？",
+      "filters": {},
+      "scope": "corpus_qa"
+    },
+    {
+      "id": "q004",
+      "question": "比較凱基與元大對台達電的看法",
+      "filters": {},
+      "scope": "corpus_qa"
+    },
+    {
+      "id": "q005",
+      "question": "各家券商對鴻海 AI 伺服器業務的看法有何差異？",
+      "filters": {},
+      "scope": "corpus_qa"
+    },
+    {
+      "id": "q006",
+      "question": "各家券商怎麼看南亞科與 DRAM 報價走勢？",
+      "filters": {},
+      "scope": "corpus_qa"
+    },
+    {
+      "id": "q007",
+      "question": "比較凱基與永豐對日月光投控先進封裝業務的看法",
+      "filters": {},
+      "scope": "corpus_qa"
+    },
+    {
+      "id": "q008",
+      "question": "各家券商對大立光的評等與目標價有何不同？",
+      "filters": {},
+      "scope": "corpus_qa"
+    },
+    {
+      "id": "q009",
+      "question": "各家券商對奇鋐與散熱產業的展望怎麼看？",
+      "filters": {},
+      "scope": "corpus_qa"
+    },
+    {
+      "id": "q010",
+      "question": "各家券商對欣興與 ABF 載板景氣的看法有何分歧？",
+      "filters": {},
+      "scope": "corpus_qa"
+    }
+  ]
+}

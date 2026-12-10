@@ -281,6 +281,10 @@ ASK_MAX_STALE_REPORTS = _S.ask_max_stale_reports
 # 相對時間窗（天，0＝停用）：以通過相關度閘、日期最新的候選研報為基準，丟掉早於「基準日 − N 天」的研報
 # （見 select_reports）。與上面三道機制並存；問題明確問過去（is_historical_question）時那一題不套用。
 ASK_RELATIVE_WINDOW_DAYS = _S.ask_relative_window_days
+# 每個來源（research_report.source）最多幾篇進脈絡（0＝不限）：跨來源比較題的候選常被出刊量最大的來源佔滿。
+# 被擋下的名額讓給其他來源，其他來源沒有候選時回頭補同一來源（見 select_reports）。rerank 候選用同一個上限
+# （retrieval_pipeline.rerank_head_first）。
+ASK_MAX_REPORTS_PER_SOURCE = _S.ask_max_reports_per_source
 
 # 歷史題判斷（is_historical_question）：刻意窄，只認明確的過去時間。漏判的代價只是多放舊研報。
 # 西元年份前後不能緊貼數字、小數點或千分位（擋 20240101 這類檔名與 2,600 這類金額），
@@ -747,6 +751,7 @@ def select_reports(
     rerank_scores: dict[str, float] | None = None,
     relative_window_days: int = 0,
     window_stats: dict | None = None,
+    max_per_source: int = 0,
 ) -> list["SelectedReport"]:
     """選篇政策（純函式）：聚合→排序→相對時間窗→過舊軟截斷→相關度下限→過舊配額→字數預算。
 
@@ -771,6 +776,11 @@ def select_reports(
       （min_reports）也補不回來；基準那份本身一定留著。沒有日期的研報不受時間窗影響（照下方既有規則：
       過舊軟截斷開啟時因新近度 0 被剔除，否則照常排序）。沒有任何通過閘、有日期的候選＝不套用。
       0＝停用（預設，與加入前逐 byte 等價）。window_stats 給定時寫入 relative_window_dropped（剔除篇數）。
+    - max_per_source > 0：每個來源（row.source）最多入選幾篇。照排序走，某來源滿額後它的下一篇先擱著、
+      名額讓給其他來源的下一篇；走完仍未滿 max_reports 時，擱著的照原排序補回（放寬的只有來源上限，
+      相關度下限、過舊截斷與配額、字數預算照常把關），所以脈絡篇數不因上限變少。source=None 不計入。
+      回傳順序＝入選順序（補回的排在後面）。MMR 分支沒給 mmr_max_per_source 時也用這個值。
+      0＝不限（預設，與加入前逐 byte 等價）。
     """
     # 契約：不動頂部 import 區（M5/M6 平行），跨模組常數以函式內 import 取用
     from app.services.retrieval import TIER_ALL_TERMS
@@ -920,7 +930,7 @@ def select_reports(
                 max_chars=max_chars,
                 mmr_lambda=mmr_lambda,
                 chunk_embeddings=chunk_embeddings,
-                max_per_source=mmr_max_per_source,
+                max_per_source=mmr_max_per_source or max_per_source,
                 max_per_month=mmr_max_per_month,
                 tier_floor=TIER_ALL_TERMS,
             )
@@ -931,20 +941,12 @@ def select_reports(
     total = 0
     n = 0
     stale_used = 0
-    for rid, info in reports:
-        if n >= max_reports:
-            break
-        if cutoff_active and factors[rid] < ASK_STALE_FACTOR:
-            continue
-        rdate_d = _as_date(info["report_date"])
-        is_stale = (
-            rdate_d is not None and (now_date - rdate_d).days > stale_age_days
-        )
-        if n >= min_reports:
-            if info["best_tier"] < TIER_ALL_TERMS and info["best_gate"] < relevance_floor:
-                continue
-            if is_stale and stale_used >= max_stale:
-                continue
+    src_used: dict = {}
+    # 因來源上限擱著的研報（原排序），主迴圈走完後補回。第三欄＝擱著當下是否在保底篇數內。
+    deferred: list = []
+
+    def _take(rid, info, is_stale: bool) -> None:
+        nonlocal total, n, stale_used
         kept: list[str] = []
         for content in info["passages"]:
             if total + len(content) > max_chars:
@@ -952,10 +954,13 @@ def select_reports(
             kept.append(content)
             total += len(content)
         if not kept:
-            continue
+            return
         n += 1
         if is_stale:
             stale_used += 1
+        src = info["source"]
+        if src is not None:
+            src_used[src] = src_used.get(src, 0) + 1
         selected.append(
             SelectedReport(
                 report_id=rid,
@@ -966,6 +971,39 @@ def select_reports(
                 title=info.get("title"),
             )
         )
+
+    def _is_stale(info) -> bool:
+        rdate_d = _as_date(info["report_date"])
+        return rdate_d is not None and (now_date - rdate_d).days > stale_age_days
+
+    for rid, info in reports:
+        if n >= max_reports:
+            break
+        if cutoff_active and factors[rid] < ASK_STALE_FACTOR:
+            continue
+        is_stale = _is_stale(info)
+        # 保底篇數屬於排序最前面的那幾篇：擱著的也算佔了保底名額，接手名額的其他來源研報照常過
+        # 相關度下限與過舊配額（否則上限會把保底豁免轉給排在後面的弱相關研報）。沒有擱著的＝原條件。
+        guaranteed = n + len(deferred) < min_reports
+        if not guaranteed:
+            if info["best_tier"] < TIER_ALL_TERMS and info["best_gate"] < relevance_floor:
+                continue
+            if is_stale and stale_used >= max_stale:
+                continue
+        src = info["source"]
+        if max_per_source > 0 and src is not None and src_used.get(src, 0) >= max_per_source:
+            deferred.append((rid, info, guaranteed))
+            continue
+        _take(rid, info, is_stale)
+    # 補回段：只放寬來源上限。過舊軟截斷與相關度下限在擱著時已判過（與 n 無關或已記在 guaranteed）；
+    # 過舊配額與字數預算隨入選狀態變動，這裡重新檢查。
+    for rid, info, guaranteed in deferred:
+        if n >= max_reports:
+            break
+        is_stale = _is_stale(info)
+        if not guaranteed and is_stale and stale_used >= max_stale:
+            continue
+        _take(rid, info, is_stale)
     return selected
 
 
@@ -1131,6 +1169,15 @@ def _mmr_pick(
     return selected
 
 
+def resolve_max_per_source(value: int | None = None) -> int:
+    """選篇的每來源上限：None＝ASK_MAX_REPORTS_PER_SOURCE（呼叫當下讀模組常數），負值當 0（不限）。
+
+    build_context、selection_order 與 retrieval_pipeline.rerank_head_first 都經這裡取值，三處不會各讀各的。
+    """
+    cap = ASK_MAX_REPORTS_PER_SOURCE if value is None else value
+    return cap if cap > 0 else 0
+
+
 def build_context(
     scored: list[tuple[int, float, tuple]],
     *,
@@ -1151,10 +1198,12 @@ def build_context(
     rerank_scores: dict[str, float] | None = None,
     relative_window_days: int | None = None,
     window_stats: dict | None = None,
+    max_per_source: int | None = None,
 ) -> tuple[list[Source], str]:
     """把檢索結果整理成『來源清單 + 帶編號的脈絡文字』（選篇政策見 select_reports）。
 
     relative_window_days 未給＝ASK_RELATIVE_WINDOW_DAYS（呼叫當下讀模組常數）；歷史題由呼叫端傳 0。
+    max_per_source 未給＝ASK_MAX_REPORTS_PER_SOURCE（同樣在呼叫當下讀）。
     """
     now_date = (now or datetime.now(timezone.utc)).date()
     selected = select_reports(
@@ -1170,6 +1219,7 @@ def build_context(
             ASK_RELATIVE_WINDOW_DAYS if relative_window_days is None else relative_window_days
         ),
         window_stats=window_stats,
+        max_per_source=resolve_max_per_source(max_per_source),
     )
 
     sources: list[Source] = []
@@ -1217,12 +1267,14 @@ def selection_order(
     max_chars: int = MAX_CONTEXT_CHARS,
     now: datetime | None = None,
     relative_window_days: int | None = None,
+    max_per_source: int | None = None,
 ) -> list[str]:
     """build_context（不帶 rerank_scores）會依序選進脈絡的 report_id。
 
     給 retrieval_pipeline 挑 rerank 候選用：選篇政策只有 select_reports 這一份，候選直接問它，
     不另寫一套「哪些研報進得了脈絡」的判準。參數預設與 build_context 相同；relative_window_days
-    要與同一題的 build_context 相同（時間窗剔除的研報不該佔 rerank 名額）。
+    要與同一題的 build_context 相同（時間窗剔除的研報不該佔 rerank 名額）。max_per_source 同 build_context
+    （None＝ASK_MAX_REPORTS_PER_SOURCE）：上限生效時，回傳的前段是各來源額內的研報、後段是補回的。
     """
     now_date = (now or datetime.now(timezone.utc)).date()
     selected = select_reports(
@@ -1234,6 +1286,7 @@ def selection_order(
         relative_window_days=(
             ASK_RELATIVE_WINDOW_DAYS if relative_window_days is None else relative_window_days
         ),
+        max_per_source=resolve_max_per_source(max_per_source),
     )
     return [sr.report_id for sr in selected]
 

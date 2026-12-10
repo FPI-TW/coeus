@@ -75,6 +75,7 @@ files = [
   "scripts/eval_faithfulness.py",
   "scripts/eval_gate.py",
   "scripts/eval_retrieval.py",
+  "scripts/eval_source_diversity.py",
   "scripts/execute_deletions.py",
   "scripts/extract_all.py",
   "scripts/extract_signals.py",
