@@ -34,7 +34,7 @@ export function ThinkingHero({ turn, orbLayoutId }: Props) {
       </motion.div>
       <div className={styles.status}>
         <span className={`${stepStyles.label} ${stepStyles.shimmer}`}>{label}</span>
-        {turn.queuePosition === null && <ThinkClock className={styles.clock} />}
+        {turn.queuePosition === null && <ThinkClock className={styles.clock} startedAt={turn.startedAt} />}
       </div>
     </motion.div>
   )

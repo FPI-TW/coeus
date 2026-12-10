@@ -15,15 +15,17 @@ interface Step extends ThinkStep {
 }
 
 /** 思考中計時：自己掛一個 100ms 的計時器，只重畫這一小段，不讓整則訊息跟著每 0.1 秒重算。
- *  起點是掛載當下：每一次進入「思考中」（含重新生成）都是重新掛載。 */
-export function ThinkClock({ className = styles.clock }: { className?: string }) {
-  const [start] = useState(() => Date.now())
-  const [now, setNow] = useState(start)
+ *  起點是這一輪的 `startedAt`（送出、重生、編輯當下；重整後接回時是重整前的那個時間），
+ *  不是掛載當下：重整後元件重新掛載，秒數要接著走。沒給或不是有效時間才退回掛載當下。 */
+export function ThinkClock({ className = styles.clock, startedAt }: { className?: string; startedAt?: number }) {
+  const [mountedAt] = useState(() => Date.now())
+  const [now, setNow] = useState(mountedAt)
+  const start = startedAt != null && startedAt > 0 ? startedAt : mountedAt
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), 100)
     return () => window.clearInterval(id)
   }, [])
-  return <span className={className}>{t('ask.thinkingSteps.s', { v: ((now - start) / 1000).toFixed(1) })}</span>
+  return <span className={className}>{t('ask.thinkingSteps.s', { v: (Math.max(0, now - start) / 1000).toFixed(1) })}</span>
 }
 
 /** theme 固定 light：助理頁沒有暗色模式，auto 會在系統暗色時畫出淺色點。
@@ -115,7 +117,7 @@ export function ThinkingSteps({ turn, referenced, orbLayoutId }: Props) {
         : <span className={styles.icon}>{icon}</span>)}
       <span className={`${styles.label} ${live ? styles.shimmer : ''}`}>{label}</span>
       {sub && <span className={styles.sub}>{sub}</span>}
-      {turn.phase === 'thinking' && !queued && <ThinkClock />}
+      {turn.phase === 'thinking' && !queued && <ThinkClock startedAt={turn.startedAt} />}
       {hasSteps && <ChevronDown size={15} strokeWidth={1.8} aria-hidden className={`${styles.chev} ${open ? styles.chevUp : ''}`} />}
     </>
   )

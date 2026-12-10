@@ -438,6 +438,98 @@ test('重生途中重整：接回時接在被重生的那一輪上', async () =>
   expect(turn.priorVersions[0]).toMatchObject({ answer: '舊版', qaId: 'qa1' })
 })
 
+/** 接回之後停在思考中的串流：只看接回當下那一輪的 startedAt。 */
+const hanging = (): AsyncIterable<RawSSEEvent> => ({
+  [Symbol.asyncIterator]: () => ({ next: () => new Promise<IteratorResult<RawSSEEvent>>(() => {}) }),
+})
+
+test('新提問重整後接回：思考計時的起點是重整前送出的時間，不是接回當下', async () => {
+  const now = vi.spyOn(Date, 'now')
+  try {
+    now.mockReturnValue(1_000_000)
+    await leaveUnfinishedFollowUp()
+    expect(savedUnfinished().startedAt).toBe(1_000_000)
+    // 中斷時存過一次，pagehide 再存一次：開始時間不變。
+    now.mockReturnValue(1_020_000)
+    resumeAsk.mockResolvedValueOnce(hanging())
+    vi.mocked(getConversation).mockResolvedValueOnce([turnRow('qa1', 'Q1', '第一題答案')])
+    const after = renderHook(() => useAskController(), { wrapper: withQueryClient().wrapper })
+    await act(async () => { await after.result.current.loadConversation('c1') })
+    expect(after.result.current.state.turns[1]).toMatchObject({ question: 'Q2', phase: 'thinking', startedAt: 1_000_000 })
+    // 接回之後再重整一次：留下的仍是最初的開始時間。
+    now.mockReturnValue(1_030_000)
+    window.dispatchEvent(new Event('pagehide'))
+    expect(savedUnfinished()).toMatchObject({ resume: true, startedAt: 1_000_000 })
+  } finally { now.mockRestore() }
+})
+
+test('重生途中重整後接回：計時起點是按下重新生成的時間', async () => {
+  const now = vi.spyOn(Date, 'now')
+  try {
+    now.mockReturnValue(2_000_000)
+    vi.mocked(getConversation).mockResolvedValueOnce([turnRow('qa1', 'Q1', '舊版')])
+    const s1 = breakable()
+    streamAsk.mockReturnValueOnce(s1.gen)
+    const before = renderHook(() => useAskController(), { wrapper: withQueryClient().wrapper })
+    await act(async () => { await before.result.current.loadConversation('c1') })
+    act(() => before.result.current.regenerate('qa1', 'qa1', 'Q1'))
+    // 歷史載入的輪次 startedAt 是 0；重生把它設成按下的時間。
+    expect(before.result.current.state.turns[0].startedAt).toBe(2_000_000)
+    now.mockReturnValue(2_008_000)
+    await act(async () => { s1.break(); await Promise.resolve() })
+    await waitFor(() => expect(savedUnfinished()).toMatchObject({ fresh: false, startedAt: 2_000_000 }))
+    before.unmount()
+
+    now.mockReturnValue(2_015_000)
+    resumeAsk.mockResolvedValueOnce(hanging())
+    vi.mocked(getConversation).mockResolvedValueOnce([turnRow('qa1', 'Q1', '舊版')])
+    const after = renderHook(() => useAskController(), { wrapper: withQueryClient().wrapper })
+    await act(async () => { await after.result.current.loadConversation('c1') })
+    expect(after.result.current.state.turns[0]).toMatchObject({ phase: 'thinking', startedAt: 2_000_000 })
+  } finally { now.mockRestore() }
+})
+
+test('編輯重送途中重整後接回：計時起點是送出編輯的時間', async () => {
+  const now = vi.spyOn(Date, 'now')
+  try {
+    now.mockReturnValue(3_000_000)
+    vi.mocked(getConversation).mockResolvedValueOnce([turnRow('qa1', 'Q1', '舊版')])
+    const s1 = breakable()
+    streamAsk.mockReturnValueOnce(s1.gen)
+    const before = renderHook(() => useAskController(), { wrapper: withQueryClient().wrapper })
+    await act(async () => { await before.result.current.loadConversation('c1') })
+    act(() => before.result.current.editResubmit('qa1', 'qa1', '改過的問題'))
+    expect(before.result.current.state.turns[0].startedAt).toBe(3_000_000)
+    now.mockReturnValue(3_008_000)
+    await act(async () => { s1.break(); await Promise.resolve() })
+    await waitFor(() => expect(savedUnfinished()).toMatchObject({ fresh: false, startedAt: 3_000_000, body: { edit_of: 'qa1' } }))
+    before.unmount()
+
+    now.mockReturnValue(3_015_000)
+    resumeAsk.mockResolvedValueOnce(hanging())
+    vi.mocked(getConversation).mockResolvedValueOnce([turnRow('qa1', 'Q1', '舊版')])
+    const after = renderHook(() => useAskController(), { wrapper: withQueryClient().wrapper })
+    await act(async () => { await after.result.current.loadConversation('c1') })
+    expect(after.result.current.state.turns[0]).toMatchObject({ question: '改過的問題', phase: 'thinking', startedAt: 3_000_000 })
+  } finally { now.mockRestore() }
+})
+
+test('舊格式的接回資訊（沒有開始時間）：計時從接回當下起算', async () => {
+  const now = vi.spyOn(Date, 'now')
+  try {
+    now.mockReturnValue(4_000_000)
+    await leaveUnfinishedFollowUp()
+    const { startedAt: _dropped, ...legacy } = savedUnfinished()
+    sessionStorage.setItem('tf.ask.unfinished', JSON.stringify(legacy))
+    now.mockReturnValue(4_020_000)
+    resumeAsk.mockResolvedValueOnce(hanging())
+    vi.mocked(getConversation).mockResolvedValueOnce([turnRow('qa1', 'Q1', '第一題答案')])
+    const after = renderHook(() => useAskController(), { wrapper: withQueryClient().wrapper })
+    await act(async () => { await after.result.current.loadConversation('c1') })
+    expect(after.result.current.state.turns[1]).toMatchObject({ question: 'Q2', startedAt: 4_020_000 })
+  } finally { now.mockRestore() }
+})
+
 test('接回途中按停止：照舊送停止（後端取消生成）', async () => {
   const requestId = await leaveUnfinishedFollowUp()
   resumeAsk.mockResolvedValueOnce((async function* () {

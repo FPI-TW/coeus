@@ -34,6 +34,7 @@ export interface Turn {
   retrievedCount: number | null
   answer: string
   thinkingMs: number | null
+  /** 這一輪開始生成的時間（epoch ms），思考計時的起點；送出、重生、編輯各自重設。歷史載入的輪次是 0（不計時）。 */
   startedAt: number
   sources: Source[]
   extSources: ExtSource[]
@@ -81,11 +82,11 @@ export type AskAction =
   /** 沒跑完的那一輪補存之後（useAskController 的 keepUnfinished）記下 qa_id，phase 不動：
    *  之後重生帶 regenerate_of 接回那一列，不會在對話裡多出一題。 */
   | { type: 'set-qa'; id: string; qaId: string }
-  | { type: 'regenerate-start'; id: string }
+  | { type: 'regenerate-start'; id: string; startedAt: number }
   | { type: 'followups'; id: string; data: string[] }
   | { type: 'set-version'; id: string; index: number }
   | { type: 'truncate-after'; id: string }
-  | { type: 'submit-edit'; id: string; question: string }
+  | { type: 'submit-edit'; id: string; question: string; startedAt: number }
   | { type: 'load-versions'; id: string; versions: QaVersion[] }
   /** 重整後接回的那一輪，若載入的對話裡已有同一列（重整前就已落庫）就拿掉，免得同一題出現兩次。 */
   | { type: 'remove'; id: string }
@@ -204,7 +205,7 @@ export function askReducer(state: AskState, action: AskAction): AskState {
         const priorVersions = [...item.priorVersions, snapshot]
         return {
           ...item, priorVersions, versionIndex: priorVersions.length,
-          phase: 'thinking', stages: ['understanding'], answer: '', thinkingMs: null,
+          phase: 'thinking', stages: ['understanding'], answer: '', thinkingMs: null, startedAt: action.startedAt,
           sources: [], extSources: [], followups: [], errorText: null, isOfftopic: false,
           noticeText: null, noticeKind: null, versionCount: priorVersions.length + 1, queuePosition: null,
         }
@@ -218,7 +219,7 @@ export function askReducer(state: AskState, action: AskAction): AskState {
     case 'submit-edit': return {
       turns: mapTurn(state.turns, action.id, item => ({
         ...item, question: action.question, phase: 'thinking', stages: ['understanding'],
-        answer: '', thinkingMs: null, sources: [], extSources: [], qaId: null, retrievedCount: null,
+        answer: '', thinkingMs: null, startedAt: action.startedAt, sources: [], extSources: [], qaId: null, retrievedCount: null,
         isOfftopic: false, noticeText: null, noticeKind: null,
         feedback: null, errorText: null, followups: [],
         priorVersions: [], versionIndex: 0, rootQaId: null, versionCount: 1, queuePosition: null,
