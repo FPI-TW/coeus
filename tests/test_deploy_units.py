@@ -288,7 +288,9 @@ class ProbeIncidentTimerPhaseTests(unittest.TestCase):
                 self.assertEqual(incident_period, period, "週期不同，相位會漂移")
                 # 事件處理落在探針之後的同一個週期內（跨過週期邊界時往後推一個週期）
                 incident_at += period if incident_at <= probe_at else 0
-                probe_done_by = probe_at + _seconds(probe_timer, "AccuracySec") + _seconds(probe_service, "TimeoutStartSec")
+                probe_done_by = (
+                    probe_at + _seconds(probe_timer, "AccuracySec") + _seconds(probe_service, "TimeoutStartSec")
+                )
                 self.assertGreaterEqual(incident_at - probe_done_by, 10, "事件處理離探針的最晚結束時間不到 10 秒")
                 incident_started_by = incident_at + _seconds(incident_timer, "AccuracySec")
                 self.assertGreaterEqual(probe_at + period - incident_started_by, 10, "事件處理離下一輪探針不到 10 秒")
