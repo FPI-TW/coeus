@@ -70,6 +70,7 @@ files = [
   "scripts/draft_eval_questions.py",
   "scripts/e2e_compose.py",
   "scripts/estimate_backfill.py",
+  "scripts/eval_answer_format.py",
   "scripts/eval_compare.py",
   "scripts/eval_extraction.py",
   "scripts/eval_faithfulness.py",
