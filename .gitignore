@@ -8,6 +8,8 @@ data/extraction/
 data/tags/
 # 跨文件樣板段落字典（scripts/build_boilerplate.py 產出，一 source 一檔；重跑就有）。
 data/boilerplate/
+# 外資公開研報下載落地（scripts/download_public_research.py）
+data/public_research/
 data/*.json
 研報自動匯入/
 .uv/

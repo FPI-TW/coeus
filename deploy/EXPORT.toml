@@ -250,6 +250,8 @@ include = [
   "tests/test_profile.py",
   "tests/test_profile_eval.py",
   "tests/test_progress_authz.py",
+  "tests/test_public_research.py",
+
   "tests/test_qa_adversarial_eval.py",
   "tests/test_qa_history_api.py",
   "tests/test_qa_isolation.py",
