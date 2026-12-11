@@ -118,6 +118,12 @@ files = [
 
 [tingfong_host]
 files = [
+  # 外資公開研究下載小工具：機構代碼對齊廷豐 profile 的名單、落地在廷豐 NAS 研報匯入資料夾的可寫掛載
+  "scripts/_public_research.py",
+  "scripts/_public_research_state.py",
+  "scripts/download_public_research.py",
+  "scripts/public_research_ui.html",
+  "scripts/public_research_ui.py",
   # 對外邊緣（辦公室主機：nginx＋cloudflared 容器；EC2：apt 的 nginx）與其環境範例
   "deploy/.env.example",
   "deploy/docker-compose.yml",

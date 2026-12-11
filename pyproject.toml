@@ -64,6 +64,13 @@ dev = [
     # 真要改用它，請整批遷移並在此重新加回。
     "ruff>=0.16",
 ]
+# 外資公開研報下載的邊緣繞過（scripts/download_public_research.py --browser）。
+# MIT；不進預設 sync／CI。本機：uv sync --group browser
+# cloakbrowser 0.6.x 可重用 ~/.cloakbrowser/chromium-146*（免 license）；0.7+ 需金鑰。
+browser = [
+    "cloakbrowser>=0.6.5,<0.7",
+    "playwright>=1.53,<1.56",
+]
 
 [tool.uv]
 # CPU-only torch；避免抓 CUDA 輪子

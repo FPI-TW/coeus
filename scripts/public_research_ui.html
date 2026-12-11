@@ -1,0 +1,1049 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>外資公開研究下載</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    color-scheme: light;
+    --ground: #F4F6F9;
+    --panel: #FFFFFF;
+    --well: #EEF1F5;
+    --ink: #1E2A36;
+    --ink-2: #4A5664;
+    --ink-3: #5C6876;
+    --rule: #E4E8EE;
+    --rule-soft: #EEF1F4;
+    --film-a: #3BB7C9;
+    --film-b: #7A6FF0;
+    --done: #BCC5CF;
+    --ok: #2FA36B;
+    --bad: #E0484E;
+    --bad-ink: #C2353B;
+    --warn: #D98A12;
+    --focus: #3BB7C9;
+    --lift: inset 0 1px 0 #fff, 0 1px 2px rgba(30, 42, 54, .06), 0 18px 44px -10px rgba(30, 42, 54, .12);
+    --lift-row: 0 1px 2px rgba(30, 42, 54, .08), 0 12px 26px -6px rgba(30, 42, 54, .18);
+    --ease: cubic-bezier(.16, 1, .3, 1);
+    font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html { background: var(--ground); }
+  body {
+    margin: 0; min-height: 100vh; display: grid; grid-template-columns: 280px minmax(0, 1fr);
+    background-color: var(--ground);
+    caret-color: var(--film-a);
+    font-variant-numeric: tabular-nums;
+  }
+  ::selection { background: rgba(59, 183, 201, .22); color: var(--ink); }
+  * { scrollbar-width: thin; scrollbar-color: #C9D1DA transparent; }
+  button, input { font: inherit; color: inherit; }
+  a { color: inherit; text-decoration: none; text-underline-offset: 3px; }
+  a:hover { text-decoration: underline; text-decoration-color: var(--film-a); }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+  /* ----- 來源欄 ----- */
+  aside {
+    position: sticky; top: 0; height: 100vh; overflow: auto; z-index: 2;
+    background: linear-gradient(#FFFFFF, #FAFBFD); padding: 28px 24px 24px;
+    display: flex; flex-direction: column;
+    box-shadow: 0 0 1px rgba(30, 42, 54, .10), 10px 0 32px -6px rgba(30, 42, 54, .07);
+  }
+  h1 { font-size: 19px; font-weight: 700; margin: 0; letter-spacing: .01em; }
+  h2 { font-size: 12px; font-weight: 600; color: var(--ink-3); margin: 0; }
+  .section-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 6px; }
+  .linkbtn { border: 0; background: none; padding: 0; font-size: 12px; color: var(--ink-3); cursor: pointer; }
+  .linkbtn:hover { color: var(--ink); }
+  .sources-block { margin-top: 32px; }
+  .sources { list-style: none; margin: 0 -8px; padding: 0; }
+  .sources label {
+    display: grid; grid-template-columns: 16px 8px minmax(0, 1fr) auto; column-gap: 10px; align-items: center;
+    min-height: 38px; padding: 6px 8px; border-radius: 8px; cursor: pointer;
+  }
+  .sources label:hover { background: var(--well); }
+  .sources .n { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sources .s { font-size: 12px; color: var(--ink-3); white-space: nowrap; }
+  .sources .s.r { color: var(--bad-ink); }
+  .sources .s.w { color: #A86A08; }
+  .sources .sub { grid-column: 3 / 5; font-size: 12px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: -2px; }
+  .sources .sub.r { color: var(--bad-ink); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 0 3px rgba(47, 163, 107, .15); }
+  .dot.broken { background: var(--bad); box-shadow: 0 0 0 3px rgba(224, 72, 78, .15); }
+  .dot.warn { border: 2px solid var(--warn); }
+  .dot.never { border: 1.5px solid #AEB7C2; }
+
+  form.search { margin-top: auto; padding-top: 24px; }
+  .field-label { display: block; font-size: 12px; color: var(--ink-3); margin: 14px 0 6px; }
+  .range { display: grid; grid-template-columns: minmax(0, 1fr) 14px minmax(0, 1fr); gap: 4px; align-items: center; color: var(--ink-3); text-align: center; font-size: 12px; }
+  input[type=date], input[type=number], input[type=time] {
+    width: 100%; min-width: 0; height: 36px; border: 1px solid transparent; border-radius: 8px; background: var(--well);
+    padding: 0 10px; font-size: 13px; color: var(--ink);
+    box-shadow: inset 0 1px 2px rgba(30, 42, 54, .09), 0 1px 0 #fff;
+  }
+  input[type=date]:hover, input[type=number]:hover, input[type=time]:hover { border-color: var(--rule); }
+  input[type=date]::-webkit-datetime-edit { color: var(--ink-2); }
+  input[type=date]::-webkit-calendar-picker-indicator, input[type=time]::-webkit-calendar-picker-indicator {
+    cursor: pointer; opacity: .75; width: 14px; height: 14px; color: transparent;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%235C6876' stroke-width='1.4'%3E%3Crect x='2' y='3' width='12' height='11' rx='2'/%3E%3Cpath d='M2 6.5h12M5.5 1.5v3M10.5 1.5v3'/%3E%3C/svg%3E") center / 14px no-repeat;
+  }
+  input[type=time]::-webkit-calendar-picker-indicator {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%235C6876' stroke-width='1.4'%3E%3Ccircle cx='8' cy='8' r='6'/%3E%3Cpath d='M8 4.5V8l2.5 1.5'/%3E%3C/svg%3E");
+  }
+  input[type=date]::-webkit-calendar-picker-indicator:hover, input[type=time]::-webkit-calendar-picker-indicator:hover { opacity: 1; }
+  input::placeholder { color: #5F6A77; }
+  details.adv { margin-top: 14px; font-size: 13px; }
+  details.adv summary { cursor: pointer; color: var(--ink-3); font-size: 12px; list-style: none; display: inline-flex; align-items: center; gap: 6px; }
+  details.adv summary::-webkit-details-marker { display: none; }
+  details.adv summary svg { width: 10px; height: 10px; transition: transform .15s; }
+  details.adv[open] summary svg { transform: rotate(90deg); }
+  details.adv summary:hover { color: var(--ink); }
+  .checks { display: grid; gap: 8px; margin-top: 10px; }
+  .check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+  .check.disabled { color: #7A8592; cursor: default; }
+  input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(--ink); cursor: pointer; }
+  input[type=checkbox]:disabled { cursor: default; }
+
+  .btn {
+    height: 40px; border: 0; border-radius: 9px; background: var(--ink); color: #fff;
+    font-size: 14px; font-weight: 600; padding: 0 22px; cursor: pointer; white-space: nowrap;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .16), 0 1px 2px rgba(30, 42, 54, .22), 0 8px 18px -4px rgba(30, 42, 54, .28);
+  }
+  .btn:hover:not(:disabled) { background: #2A3846; }
+  .btn:active:not(:disabled) { transform: translateY(1px); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .12), 0 1px 2px rgba(30, 42, 54, .22); }
+  .btn:disabled { background: #9AA4B0; box-shadow: none; cursor: default; }
+  .btn.quiet { background: var(--panel); color: var(--ink); border: 1px solid var(--rule); box-shadow: 0 1px 2px rgba(30, 42, 54, .06); font-weight: 500; }
+  .btn.quiet:hover:not(:disabled) { background: var(--well); }
+  .btn.block { width: 100%; margin-top: 20px; }
+
+  /* ----- 主區 ----- */
+  main { padding: 22px 32px 28px; display: flex; flex-direction: column; min-width: 0; min-height: 100vh; }
+  .top { display: flex; align-items: center; gap: 24px; margin: 6px 4px 14px; min-height: 40px; }
+  .path { font-size: 15px; font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .path .k { font-size: 12px; font-weight: 400; color: var(--ink-3); margin-right: 10px; }
+  .path.bad .v { color: var(--bad-ink); }
+  .top .spacer { flex: 1; }
+  .sched { font-size: 12px; color: var(--ink-3); display: flex; gap: 18px; white-space: nowrap; }
+  .running { display: flex; align-items: center; gap: 12px; font-size: 13px; min-width: 0; }
+  .running .kind { font-weight: 600; white-space: nowrap; }
+  .running .last { color: var(--ink-3); max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .running .btn { height: 32px; padding: 0 14px; font-size: 13px; }
+
+  nav.views { display: flex; gap: 26px; margin: 0 4px 12px; }
+  nav.views button { border: 0; background: none; padding: 8px 0; color: var(--ink-3); cursor: pointer; font-size: 14px; }
+  nav.views button:hover { color: var(--ink); }
+  nav.views button[aria-selected=true] { color: var(--ink); font-weight: 600; box-shadow: inset 0 -2px 0 var(--ink); }
+
+  .panel {
+    position: relative; flex: 1; border-radius: 16px; background: linear-gradient(#FFFFFF, #FBFCFD); padding: 24px;
+    box-shadow: var(--lift);
+  }
+  /* 面板頂緣的薄膜光：執行中會掃描 */
+  .panel::before {
+    content: ""; position: absolute; top: 0; left: 32px; right: 32px; height: 1.5px;
+    background: linear-gradient(90deg, transparent, rgba(59, 183, 201, .85), rgba(122, 111, 240, .8), transparent);
+    background-size: 200% 100%;
+  }
+  body.busy .panel::before { height: 2px; background-image: linear-gradient(90deg, transparent 0%, rgba(59, 183, 201, .9) 40%, rgba(122, 111, 240, .9) 60%, transparent 100%); }
+
+  .preview { display: grid; grid-template-columns: 360px minmax(0, 1fr); gap: 28px; align-items: start; }
+
+  /* ----- 晶圓 ----- */
+  .wafer-col { position: sticky; top: 24px; }
+  .stage { perspective: 1100px; padding-top: 18px; }
+  .wafer {
+    width: 360px; height: 360px; border-radius: 50%; transform: rotateX(18deg); transform-origin: 50% 60%;
+    box-shadow: 0 5px 0 #D3D9E0, 0 7px 0 #B7C1CC, 0 10px 3px rgba(30, 42, 54, .10), 0 32px 40px -8px rgba(30, 42, 54, .18);
+  }
+  .wafer svg { display: block; overflow: visible; }
+  .die { cursor: pointer; }
+  .die.off { cursor: default; }
+  .die.dim { opacity: .38; }
+  .die.hot { opacity: 1; stroke: #fff; stroke-width: 2; filter: url(#lift); }
+  #probe { pointer-events: none; opacity: 0; }
+  body.busy #probe, #wafer.has-hot #probe { opacity: 1; }
+  .band-label rect { fill: #fff; filter: drop-shadow(0 1px 1.5px rgba(30, 42, 54, .22)); }
+  .band-label text { font-size: 10.5px; font-weight: 600; fill: var(--ink); }
+  .tick { stroke: #1E2A36; stroke-opacity: .22; }
+  .readout { height: 20px; margin-top: 30px; text-align: center; font-size: 13px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .readout b { font-weight: 600; color: var(--ink); margin-right: 10px; }
+  .readout span { margin-left: 10px; color: var(--ink-3); }
+  .legend { display: flex; justify-content: center; gap: 22px; margin-top: 12px; font-size: 12px; color: var(--ink-2); }
+  .legend .muted { color: var(--ink-3); }
+  .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 7px; vertical-align: -1px; }
+  .sw.new { background: linear-gradient(135deg, var(--film-a), var(--film-b)); }
+  .sw.unpicked { background: linear-gradient(135deg, var(--film-a), var(--film-b)); opacity: .38; }
+  .sw.done { background: var(--done); }
+  .sw.failed { background: var(--bad); }
+
+  /* ----- 表格 ----- */
+  .bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 6px; flex-wrap: wrap; }
+  .filters { display: flex; gap: 26px; color: var(--ink-3); }
+  .filters button { border: 0; background: none; padding: 10px 0; color: inherit; cursor: pointer; }
+  .filters button:hover { color: var(--ink); }
+  .filters button[aria-pressed=true] { color: var(--ink); font-weight: 600; box-shadow: inset 0 -2px 0 var(--ink); }
+  .filters .c { margin-left: 5px; font-weight: 400; color: var(--ink-3); font-size: 12px; }
+
+  .grid-table { width: 100%; }
+  .grid-table .row {
+    display: grid; grid-template-columns: 20px 84px 104px minmax(0, 1fr) 84px; column-gap: 12px; align-items: center;
+    padding: 0 12px; border-radius: 10px; box-shadow: inset 0 -1px 0 var(--rule-soft);
+  }
+  .grid-table .head { box-shadow: inset 0 -1px 0 var(--rule); border-radius: 0; font-size: 12px; font-weight: 500; color: var(--ink-3); }
+  .grid-table .head > * { padding: 12px 0 10px; }
+  .grid-table .cell { padding: 11px 0; line-height: 1.45; min-width: 0; }
+  .grid-table .body .row { transition: opacity .2s, transform .2s var(--ease), box-shadow .2s, background-color .2s; }
+  .grid-table .body.focus .row:not(.hot) { opacity: .55; }
+  .grid-table .row.hot { position: relative; background: #fff; transform: translateY(-2px); box-shadow: var(--lift-row); }
+  .grid-table .row.done .t { color: var(--ink-3); font-weight: 400; }
+  .date, .org { font-size: 13px; color: var(--ink-2); white-space: nowrap; }
+  .date.approx, .date.none { color: var(--ink-3); }
+  .t { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-weight: 500; }
+  .meta { display: none; font-size: 12px; color: var(--ink-3); margin-top: 2px; }
+  .meta span + span { margin-left: 12px; }
+  .reason { display: block; font-size: 12px; color: var(--bad-ink); margin-top: 2px; }
+  .st { font-size: 13px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .st.failed { color: var(--bad-ink); }
+  .files .row { grid-template-columns: 136px 104px minmax(0, 1fr) minmax(0, 1.1fr) 72px; }
+  .files .path-cell { font-size: 12px; color: var(--ink-3); word-break: break-all; }
+  .files .size { text-align: right; font-size: 13px; color: var(--ink-2); }
+  .files .row.gone .cell { color: #8994A1; }
+
+  .empty { padding: 72px 0; text-align: center; color: var(--ink-3); }
+
+  /* ----- 排程 ----- */
+  .schedule { display: grid; grid-template-columns: minmax(0, 560px) minmax(0, 1fr); gap: 48px; }
+  .schedule form { display: grid; gap: 18px; }
+  .switch { display: flex; align-items: center; gap: 10px; font-weight: 600; cursor: pointer; }
+  .row2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+  .field { display: grid; gap: 6px; }
+  .field > span { font-size: 12px; color: var(--ink-3); }
+  .src-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 14px; }
+  .actions { display: flex; gap: 10px; }
+  .result h2 { margin-bottom: 10px; }
+  .result dl { display: grid; grid-template-columns: 96px 1fr; gap: 10px 16px; margin: 0; }
+  .result dt { color: var(--ink-3); font-size: 13px; }
+  .result dd { margin: 0; }
+  .result .errs { margin: 14px 0 0; padding: 0; list-style: none; font-size: 12px; color: var(--bad-ink); display: grid; gap: 4px; }
+
+  pre.log {
+    margin: 0; padding: 18px 20px; border-radius: 12px; background: var(--well); color: var(--ink);
+    box-shadow: inset 0 1px 3px rgba(30, 42, 54, .08);
+    min-height: 420px; max-height: calc(100vh - 220px); overflow: auto; white-space: pre-wrap; word-break: break-word;
+    font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: 12px; line-height: 1.6;
+  }
+
+  .toast {
+    position: fixed; right: 28px; bottom: 28px; z-index: 10; max-width: 420px; padding: 12px 16px;
+    background: #fff; color: var(--ink); border-radius: 12px; font-weight: 500;
+    box-shadow: 0 1px 2px rgba(30, 42, 54, .10), 0 18px 40px -10px rgba(30, 42, 54, .30);
+    opacity: 0; transform: translateY(8px); pointer-events: none;
+  }
+  .toast.on { opacity: 1; transform: none; }
+  .toast.err { color: var(--bad-ink); }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .toast { transition: opacity .25s var(--ease), transform .25s var(--ease); }
+    #probe { transition: transform .32s var(--ease), opacity .2s; }
+    .die { transition: opacity .2s, fill .2s; }
+    .die.landed { animation: land .6s var(--ease); transform-box: fill-box; transform-origin: center; }
+    @keyframes land { 0% { transform: scale(1.35); } 100% { transform: scale(1); } }
+    body.busy .panel::before { animation: sweep 1.6s linear infinite; }
+    @keyframes sweep { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+    .sources label, .filters button, nav.views button, .btn { transition: background-color .15s, color .15s, box-shadow .15s, transform .15s; }
+  }
+
+  @media (max-width: 1180px) {
+    .preview { grid-template-columns: minmax(0, 1fr); }
+    .wafer-col { position: static; display: grid; grid-template-columns: 360px auto; align-items: center; gap: 24px; }
+    .legend { flex-direction: column; gap: 10px; margin-top: 0; }
+    .schedule { grid-template-columns: minmax(0, 1fr); gap: 32px; }
+  }
+  @media (max-width: 860px) {
+    body { grid-template-columns: minmax(0, 1fr); }
+    aside { position: static; height: auto; }
+    main { padding: 16px; }
+    .top { flex-wrap: wrap; }
+    .wafer-col { grid-template-columns: minmax(0, 1fr); justify-items: center; }
+    .legend { flex-direction: row; flex-wrap: wrap; justify-content: center; gap: 8px 16px; }
+    .grid-table .row { grid-template-columns: 20px minmax(0, 1fr) 14px; }
+    .grid-table .date, .grid-table .org, .grid-table .head > span:nth-child(5) { display: none; }
+    .grid-table .st { font-size: 0; }
+    .grid-table .st .sw { margin: 0; }
+    .meta { display: block; }
+    .files .row { grid-template-columns: 120px minmax(0, 1fr) 64px; }
+    .files .date, .files .head > span:nth-child(5) { display: block; }
+    .files .org, .files .path-cell { display: none; }
+    .src-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+</style>
+</head>
+<body>
+<aside>
+  <h1>外資公開研究下載</h1>
+
+  <section class="sources-block">
+    <div class="section-head">
+      <h2>來源</h2>
+      <button class="linkbtn" type="button" id="btnAll">全選</button>
+    </div>
+    <ul class="sources" id="sourceList"></ul>
+  </section>
+
+  <form class="search" id="searchForm">
+    <h2>搜尋條件</h2>
+    <label class="field-label" for="since">報告日期</label>
+    <div class="range">
+      <input type="date" id="since" aria-label="起日">
+      <span>至</span>
+      <input type="date" id="until" aria-label="迄日">
+    </div>
+    <label class="field-label" for="limit">每個來源上限</label>
+    <input type="number" id="limit" min="1" max="800" placeholder="不限">
+    <details class="adv">
+      <summary><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M3 1.5 6.5 5 3 8.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>進階</summary>
+      <div class="checks">
+        <label class="check"><input type="checkbox" id="enrich">補抓大和總研標題</label>
+        <label class="check"><input type="checkbox" id="force">重新下載已下載過的</label>
+        <label class="check" id="browserRow"><input type="checkbox" id="browser">瀏覽器模式</label>
+        <label class="check" id="headedRow"><input type="checkbox" id="headed">顯示瀏覽器視窗</label>
+      </div>
+    </details>
+    <button class="btn block" type="submit" id="btnDiscover">搜尋</button>
+  </form>
+</aside>
+
+<main>
+  <div class="top">
+    <div class="path" id="dest"><span class="k">落地目錄</span><span class="v" id="destPath">…</span></div>
+    <div class="spacer"></div>
+    <div class="sched" id="schedLine"></div>
+    <div class="running" id="running" hidden>
+      <span class="kind" id="runKind"></span>
+      <span class="last" id="runLast"></span>
+      <button class="btn quiet" type="button" id="btnCancel">取消</button>
+    </div>
+  </div>
+
+  <nav class="views" role="tablist" aria-label="檢視">
+    <button type="button" role="tab" data-view="preview" aria-selected="true">預覽</button>
+    <button type="button" role="tab" data-view="schedule" aria-selected="false">排程</button>
+    <button type="button" role="tab" data-view="files" aria-selected="false">已下載</button>
+    <button type="button" role="tab" data-view="log" aria-selected="false">紀錄</button>
+  </nav>
+
+  <div class="panel">
+    <section data-panel="preview" class="preview">
+      <div class="wafer-col">
+        <div class="stage"><div class="wafer" data-impeccable-ignore="hard-offset-shadow"><svg id="wafer" width="360" height="360" viewBox="0 0 360 360" role="img" aria-label="搜尋結果晶圓圖"></svg></div></div>
+        <div class="readout" id="readout" aria-live="polite"></div>
+        <div class="legend">
+          <span><i class="sw new"></i>未下載</span>
+          <span><i class="sw done"></i>已下載</span>
+          <span><i class="sw failed"></i>失敗過</span>
+          <span class="muted"><i class="sw unpicked"></i>未勾選</span>
+        </div>
+      </div>
+      <div>
+        <div class="bar">
+          <div class="filters" id="filters">
+            <button type="button" data-filter="all" aria-pressed="true">全部<span class="c" id="c-all"></span></button>
+            <button type="button" data-filter="new" aria-pressed="false">未下載<span class="c" id="c-new"></span></button>
+            <button type="button" data-filter="done" aria-pressed="false">已下載<span class="c" id="c-done"></span></button>
+            <button type="button" data-filter="failed" aria-pressed="false">失敗過<span class="c" id="c-failed"></span></button>
+          </div>
+          <button class="btn" type="button" id="btnDownload" disabled>下載</button>
+        </div>
+        <div class="grid-table" id="previewTable">
+          <div class="row head">
+            <span><input type="checkbox" id="checkAll" aria-label="全選這個分類"></span>
+            <span class="date">日期</span><span class="org">來源</span><span>標題</span><span>狀態</span>
+          </div>
+          <div class="body" id="previewBody"></div>
+        </div>
+        <div class="empty" id="previewEmpty">尚未搜尋</div>
+      </div>
+    </section>
+
+    <section data-panel="schedule" class="schedule" hidden>
+      <form id="scheduleForm">
+        <label class="switch"><input type="checkbox" id="schEnabled">每天自動收錄新文章</label>
+        <div class="row2">
+          <label class="field"><span>時間</span><input type="time" id="schTime" required></label>
+          <span></span>
+        </div>
+        <div class="field">
+          <span>來源</span>
+          <div class="src-grid" id="schSources"></div>
+        </div>
+        <div class="row2">
+          <label class="field"><span>第一次回看天數</span><input type="number" id="schLookback" min="1" max="365" required></label>
+          <label class="field"><span>每個來源每次上限</span><input type="number" id="schLimit" min="1" max="500" required></label>
+        </div>
+        <div class="actions">
+          <button class="btn" type="submit">儲存排程</button>
+          <button class="btn quiet" type="button" id="btnRunNow">立即收錄一次</button>
+        </div>
+      </form>
+      <div class="result">
+        <h2>上次收錄</h2>
+        <dl>
+          <dt>完成時間</dt><dd id="schLast">—</dd>
+          <dt>結果</dt><dd id="schResult">—</dd>
+        </dl>
+        <ul class="errs" id="schErrors"></ul>
+      </div>
+    </section>
+
+    <section data-panel="files" hidden>
+      <div class="grid-table files" id="filesTable">
+        <div class="row head"><span class="date">下載時間</span><span class="org">來源</span><span>標題</span><span class="path-cell">NAS 檔名</span><span class="size">大小</span></div>
+        <div class="body" id="filesBody"></div>
+      </div>
+      <div class="empty" id="filesEmpty" hidden>還沒有下載任何檔案</div>
+    </section>
+
+    <section data-panel="log" hidden>
+      <pre class="log" id="log"></pre>
+    </section>
+  </div>
+</main>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const SVGNS = "http://www.w3.org/2000/svg";
+  const STATUS_TEXT = { ok: "正常", warn: "異常", broken: "失效", never: "未執行" };
+  const ITEM_TEXT = { new: "未下載", done: "已下載", failed: "失敗過" };
+  const KIND_TEXT = { discover: "搜尋中", download: "下載中", incremental: "收錄中", scheduled: "排程收錄中" };
+  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  let meta = null;
+  let status = null;
+  let items = [];
+  let filter = "all";
+  let view = "preview";
+  let hot = null;
+  let previewSearched = false;
+  let handledFinish = null;
+  let dieIndex = new Map();
+  const picked = new Set();
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      headers: opts.body ? { "Content-Type": "application/json" } : {},
+      ...opts,
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `請求失敗（${res.status}）`);
+    return data;
+  }
+
+  let toastTimer = null;
+  function toast(text, { error = false } = {}) {
+    const el = $("toast");
+    el.textContent = text;
+    el.classList.toggle("err", error);
+    el.classList.add("on");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove("on"), error ? 6000 : 3600);
+  }
+  const fail = (e) => toast(e.message, { error: true });
+
+  const nameOf = (sid) => (meta?.sources.find((s) => s.id === sid)?.name) || sid;
+  const pad = (n) => String(n).padStart(2, "0");
+  function fmtTime(iso, { short = false } = {}) {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    const day = short ? `${pad(d.getMonth() + 1)}-${pad(d.getDate())}` : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    return `${day} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+  function fmtSize(n) {
+    if (n == null) return "";
+    if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
+    return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  }
+  function el(tag, attrs = {}, ...children) {
+    const node = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v == null || v === false) continue;
+      if (k === "class") node.className = v;
+      else if (k === "text") node.textContent = v;
+      else node.setAttribute(k, v === true ? "" : v);
+    }
+    for (const c of children) if (c != null) node.append(c);
+    return node;
+  }
+  function svg(tag, attrs = {}) {
+    const node = document.createElementNS(SVGNS, tag);
+    for (const [k, v] of Object.entries(attrs)) if (v != null) node.setAttribute(k, v);
+    return node;
+  }
+
+  // 原始錯誤轉成一般用語；原文放在 title 供查證
+  function friendly(raw) {
+    if (!raw) return "";
+    const t = String(raw);
+    if (t.includes("找不到任何文章")) return "找不到任何文章";
+    if (/not-pdf|不是 PDF/.test(t)) return "下載到的不是 PDF";
+    if (/no-pdf|找不到 PDF/.test(t)) return "文章頁找不到 PDF";
+    if (t.includes("檔案過大")) return "檔案過大";
+    if (/\b403\b/.test(t)) return "網站拒絕存取";
+    if (/\b404\b/.test(t)) return t.includes("發現階段") ? "網站找不到文章列表" : "網站找不到這份檔案";
+    if (/\b5\d\d\b/.test(t)) return "網站暫時故障";
+    if (/[Tt]imeout|逾時/.test(t)) return "連線逾時";
+    if (/ConnectError|getaddrinfo|Name or service|Connection refused/.test(t)) return "連不上網站";
+    if (t.includes("需要 --browser")) return "需要瀏覽器模式";
+    return "抓取失敗";
+  }
+
+  // ----- 來源欄 -----
+  function selectedSources() {
+    return [...document.querySelectorAll("#sourceList input:checked")].map((i) => i.value);
+  }
+  function healthLine(h) {
+    if (h.status === "broken") return { text: `連續 ${h.consecutive_failures} 次失敗：${friendly(h.last_error)}`, cls: "r" };
+    if (h.status === "warn") return { text: friendly(h.last_error) || "上次失敗", cls: "r" };
+    if (h.last_success_at) return { text: `上次成功 ${fmtTime(h.last_success_at, { short: true })}`, cls: "" };
+    return null;
+  }
+  function renderSources() {
+    const list = $("sourceList");
+    const keep = new Set(selectedSources());
+    list.replaceChildren();
+    for (const s of meta.sources) {
+      const h = status?.health?.[s.id] || { status: "never" };
+      const input = el("input", { type: "checkbox", value: s.id, "aria-label": s.name });
+      input.checked = keep.has(s.id);
+      const line = healthLine(h);
+      const cls = h.status === "broken" ? "s r" : h.status === "warn" ? "s w" : "s";
+      list.append(el("li", {}, el("label", { title: h.last_error || null },
+        input,
+        el("i", { class: `dot ${h.status}` }),
+        el("span", { class: "n", text: s.name }),
+        el("span", { class: cls, text: STATUS_TEXT[h.status] }),
+        line ? el("span", { class: `sub ${line.cls}`, text: line.text }) : null,
+      )));
+    }
+  }
+
+  // ----- 晶圓 -----
+  const C = 180, R = 166;
+  function waferRows(size) {
+    const rows = [];
+    const m = Math.ceil(R / size);
+    for (let r = -m; r < m; r++) {
+      const row = [];
+      for (let c = -m; c < m; c++) {
+        const x = C + c * size, y = C + r * size;
+        const corners = [[x, y], [x + size, y], [x, y + size], [x + size, y + size]];
+        if (corners.every(([px, py]) => (px - C) ** 2 + (py - C) ** 2 <= R * R)) row.push({ x, y });
+      }
+      if (row.length) rows.push(row);
+    }
+    return rows;
+  }
+  // 每個來源從新的一列開始排，晶粒自然分成一帶一帶；放得下的前提下晶粒越大越好
+  function waferLayout(groups) {
+    for (const size of [48, 40, 34, 28, 24, 20, 16, 13, 11, 9]) {
+      const rows = waferRows(size);
+      const placed = [];
+      let r = 0, ok = true;
+      for (const group of groups) {
+        let c = 0;
+        for (const it of group) {
+          while (r < rows.length && c >= rows[r].length) { r += 1; c = 0; }
+          if (r >= rows.length) { ok = false; break; }
+          placed.push({ it, cell: rows[r][c] });
+          c += 1;
+        }
+        if (!ok) break;
+        if (c > 0) r += 1;
+      }
+      if (ok || size === 9) return { size, cells: rows.flat(), placed };
+    }
+  }
+  function dieFill(it) {
+    if (it.status === "done") return "#BCC5CF";
+    if (it.status === "failed") return "#E0484E";
+    return "url(#dieFill)";
+  }
+  function renderWafer() {
+    const root = $("wafer");
+    root.replaceChildren();
+    const defs = svg("defs");
+    defs.innerHTML = `
+      <radialGradient id="si" cx="40%" cy="36%" r="72%"><stop offset="0" stop-color="#FFFFFF"/><stop offset=".68" stop-color="#EEF1F5"/><stop offset="1" stop-color="#D9DFE7"/></radialGradient>
+      <linearGradient id="film" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3BB7C9" stop-opacity=".24"/><stop offset=".42" stop-color="#FFFFFF" stop-opacity="0"/><stop offset=".74" stop-color="#7A6FF0" stop-opacity=".16"/><stop offset="1" stop-color="#3BB7C9" stop-opacity=".2"/></linearGradient>
+      <linearGradient id="dieFill" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3BB7C9"/><stop offset="1" stop-color="#7A6FF0"/></linearGradient>
+      <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFFFFF" stop-opacity=".7"/><stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/></linearGradient>
+      <clipPath id="disc"><circle cx="180" cy="180" r="166"/></clipPath>
+      <filter id="lift" x="-40%" y="-40%" width="180%" height="190%"><feDropShadow dx="0" dy="4" stdDeviation="3.5" flood-color="#1E2A36" flood-opacity=".3"/></filter>`;
+    root.append(defs);
+    root.append(svg("circle", { cx: C, cy: C, r: 180, fill: "url(#si)" }));
+    root.append(svg("circle", { cx: C, cy: C, r: 180, fill: "url(#film)" }));
+    root.append(svg("circle", { cx: C, cy: C, r: 179.5, fill: "none", stroke: "#FFFFFF", "stroke-opacity": ".9" }));
+    root.append(svg("circle", { cx: C, cy: C, r: R, fill: "none", stroke: "#1E2A36", "stroke-opacity": ".07" }));
+    const ticks = svg("g");
+    for (let a = 0; a < 360; a += 10) {
+      if (a === 90) continue;  // 缺口（notch）的位置
+      const rad = (a * Math.PI) / 180, long = a % 30 === 0;
+      const r1 = long ? 168 : 171, r2 = 175;
+      ticks.append(svg("line", { class: "tick", x1: C + r1 * Math.cos(rad), y1: C + r1 * Math.sin(rad), x2: C + r2 * Math.cos(rad), y2: C + r2 * Math.sin(rad), "stroke-width": long ? 1.2 : .8 }));
+    }
+    root.append(ticks);
+
+    const order = meta.sources.map((s) => s.id);
+    const sorted = [...items].sort((a, b) => order.indexOf(a.source) - order.indexOf(b.source)
+      || String(b.report_date || "").localeCompare(String(a.report_date || "")));
+    const groupsIn = [];
+    for (const it of sorted) {
+      const last = groupsIn[groupsIn.length - 1];
+      if (last && last[0].source === it.source) last.push(it); else groupsIn.push([it]);
+    }
+    const { size, cells, placed } = waferLayout(groupsIn);
+    const gap = Math.max(2, Math.round(size / 7));
+
+    const grid = svg("g", { "clip-path": "url(#disc)" });
+    for (const cell of cells) {
+      grid.append(svg("rect", { x: cell.x + gap / 2, y: cell.y + gap / 2, width: size - gap, height: size - gap, rx: 3,
+        fill: "none", stroke: "#1E2A36", "stroke-opacity": ".08" }));
+    }
+    grid.append(svg("path", { d: "M180 0V360M0 180H360", stroke: "#1E2A36", "stroke-opacity": ".14", "stroke-dasharray": "3 4" }));
+    root.append(grid);
+
+    dieIndex = new Map();
+    const dies = svg("g");
+    for (const { it, cell } of placed) {
+      const off = it.status === "done" && !$("force").checked;
+      const rect = svg("rect", {
+        x: cell.x + gap / 2, y: cell.y + gap / 2, width: size - gap, height: size - gap, rx: 3,
+        fill: dieFill(it), class: `die${off ? " off" : ""}`, "data-id": it.id,
+        stroke: it.status === "new" ? "#FFFFFF" : null, "stroke-opacity": it.status === "new" ? ".75" : null,
+      });
+      if (it.status === "new" && !picked.has(it.id)) rect.classList.add("dim");
+      const title = svg("title");
+      title.textContent = `${nameOf(it.source)}　${it.title || ""}`;
+      rect.append(title);
+      dies.append(rect);
+      dieIndex.set(it.id, { rect, cx: cell.x + size / 2, cy: cell.y + size / 2, size: size - gap });
+    }
+    root.append(dies);
+
+    // 光暈在標籤下面
+    root.append(svg("ellipse", { cx: 128, cy: 96, rx: 132, ry: 44, fill: "url(#gloss)", opacity: ".5", transform: "rotate(-28 128 96)", "pointer-events": "none" }));
+
+    // 每一帶第一顆晶粒的左上角貼來源名稱；晶粒太小時標籤會蓋住狀態色，改由滑過時的讀數顯示來源
+    if (size >= 28) {
+      const labels = svg("g", { "pointer-events": "none" });
+      const seen = new Set();
+      for (const { it, cell } of placed) {
+        if (seen.has(it.source)) continue;
+        seen.add(it.source);
+        const g = svg("g", { class: "band-label", transform: `translate(${cell.x + gap / 2 - 4} ${cell.y + gap / 2 - 9})` });
+        const bg = svg("rect", { x: 0, y: 0, height: 15, rx: 4 });
+        const t = svg("text", { x: 5, y: 11 });
+        t.textContent = nameOf(it.source);
+        g.append(bg, t);
+        labels.append(g);
+      }
+      root.append(labels);
+      for (const g of labels.querySelectorAll(".band-label")) {
+        const w = g.querySelector("text").getComputedTextLength();
+        g.querySelector("rect").setAttribute("width", w + 10);
+      }
+    }
+
+    const probe = svg("g", { id: "probe" });
+    probe.append(svg("rect", { x: -(size / 2) - 3, y: -(size / 2) - 3, width: size + 6, height: size + 6, rx: 6, fill: "none", stroke: "#1E2A36", "stroke-width": 1.5 }));
+    probe.style.transform = `translate(${C}px, ${C}px)`;
+    root.append(probe);
+
+    root.append(svg("circle", { cx: 180, cy: 360, r: 6, fill: "#FCFDFE" }));
+    applyHot();
+  }
+  function moveProbe(id) {
+    const d = dieIndex.get(id);
+    const probe = $("probe");
+    if (!d || !probe) return;
+    probe.style.transform = `translate(${d.cx}px, ${d.cy}px)`;
+  }
+
+  // ----- 表格 -----
+  function visibleItems() {
+    return filter === "all" ? items : items.filter((it) => it.status === filter);
+  }
+  function selectable(it) {
+    return it.status !== "done" || $("force").checked;
+  }
+  function dateCell(it) {
+    if (!it.report_date) return el("span", { class: "cell date none", text: "無日期" });
+    if (it.date_approx) return el("span", { class: "cell date approx", text: `約 ${it.report_date.slice(0, 7)}` });
+    return el("span", { class: "cell date", text: it.report_date });
+  }
+  function renderTable() {
+    const body = $("previewBody");
+    body.replaceChildren();
+    const rows = visibleItems();
+    for (const it of rows) {
+      const box = el("input", { type: "checkbox", "aria-label": `選取 ${it.title || ""}` });
+      box.checked = picked.has(it.id);
+      box.disabled = !selectable(it);
+      box.addEventListener("change", () => { togglePick(it.id, box.checked); });
+      const dc = dateCell(it);
+      const row = el("div", { class: `row ${it.status}`, "data-id": it.id },
+        el("span", { class: "cell" }, box),
+        dc,
+        el("span", { class: "cell org", text: nameOf(it.source) }),
+        el("span", { class: "cell" },
+          el("a", { class: "t", href: it.url, target: "_blank", rel: "noopener noreferrer", text: it.title || it.url }),
+          el("span", { class: "meta" }, el("span", { text: dc.textContent }), el("span", { text: nameOf(it.source) })),
+          it.status === "failed" ? el("span", { class: "reason", title: it.error || null, text: friendly(it.error) }) : null),
+        el("span", { class: `cell st ${it.status}`, title: it.path || it.error || null },
+          el("i", { class: `sw ${it.status === "new" && !picked.has(it.id) ? "unpicked" : it.status}` }), ITEM_TEXT[it.status]),
+      );
+      row.addEventListener("mouseenter", () => setHot(it.id));
+      row.addEventListener("mouseleave", () => setHot(null));
+      body.append(row);
+    }
+    $("previewEmpty").hidden = rows.length > 0;
+    $("previewEmpty").textContent = items.length === 0 ? (previewSearched ? "這次搜尋沒有找到文章" : "尚未搜尋") : "這個分類沒有文章";
+    $("previewTable").hidden = rows.length === 0;
+    updateBar();
+    applyHot();
+  }
+  function updateBar() {
+    const counts = { all: items.length, new: 0, done: 0, failed: 0 };
+    for (const it of items) counts[it.status] += 1;
+    for (const k of Object.keys(counts)) $(`c-${k}`).textContent = items.length ? String(counts[k]) : "";
+    const btn = $("btnDownload");
+    btn.textContent = picked.size ? `下載 ${picked.size} 篇` : "下載";
+    btn.disabled = picked.size === 0 || !!status?.job?.running || !!meta?.out_dir_problem;
+    const vis = visibleItems().filter(selectable);
+    const all = $("checkAll");
+    all.checked = vis.length > 0 && vis.every((it) => picked.has(it.id));
+    all.indeterminate = !all.checked && vis.some((it) => picked.has(it.id));
+    all.disabled = vis.length === 0;
+  }
+  function togglePick(id, on) {
+    on ? picked.add(id) : picked.delete(id);
+    const d = dieIndex.get(id);
+    const it = items.find((x) => x.id === id);
+    if (d && it && it.status === "new") d.rect.classList.toggle("dim", !on);
+    const row = document.querySelector(`#previewBody .row[data-id="${id}"]`);
+    if (row && it) {
+      row.querySelector("input").checked = on;
+      const sw = row.querySelector(".sw");
+      if (sw && it.status === "new") sw.className = `sw ${on ? "new" : "unpicked"}`;
+    }
+    updateBar();
+  }
+  function setHot(id, { fromWafer = false } = {}) {
+    hot = id;
+    applyHot();
+    if (fromWafer && id) document.querySelector(`#previewBody .row[data-id="${id}"]`)?.scrollIntoView({ block: "nearest", behavior: reduceMotion ? "auto" : "smooth" });
+  }
+  function applyHot() {
+    for (const [id, d] of dieIndex) d.rect.classList.toggle("hot", id === hot);
+    const body = $("previewBody");
+    body.classList.toggle("focus", !!hot);
+    for (const row of body.children) row.classList.toggle("hot", row.dataset.id === hot);
+    $("wafer").classList.toggle("has-hot", !!hot);
+    if (hot && !status?.job?.running) moveProbe(hot);
+    const it = hot ? items.find((x) => x.id === hot) : null;
+    const ro = $("readout");
+    ro.replaceChildren();
+    if (it) {
+      ro.append(el("b", { text: nameOf(it.source) }), it.report_date ? (it.date_approx ? `約 ${it.report_date.slice(0, 7)}` : it.report_date) : "無日期",
+        el("span", { text: it.title || "" }));
+      ro.title = it.title || "";
+    }
+  }
+  function bindWafer() {
+    const root = $("wafer");
+    root.addEventListener("mouseover", (ev) => {
+      const id = ev.target.closest?.(".die")?.dataset.id;
+      if (id && id !== hot) setHot(id, { fromWafer: true });
+    });
+    root.addEventListener("mouseleave", () => setHot(null));
+    root.addEventListener("click", (ev) => {
+      const id = ev.target.closest?.(".die")?.dataset.id;
+      const it = items.find((x) => x.id === id);
+      if (!it || !selectable(it)) return;
+      togglePick(id, !picked.has(id));
+    });
+  }
+
+  async function loadPreview({ autoPick } = {}) {
+    const data = await api("/api/preview");
+    items = data.items;
+    previewSearched = !!data.meta;
+    const ids = new Set(items.map((it) => it.id));
+    for (const id of [...picked]) if (!ids.has(id)) picked.delete(id);
+    if (autoPick) {
+      picked.clear();
+      for (const it of items) if (it.status === "new") picked.add(it.id);
+    }
+    if (!$("force").checked) for (const it of items) if (it.status === "done") picked.delete(it.id);
+    renderWafer();
+    renderTable();
+  }
+
+  // 下載中：每落地一篇，探針移到那顆晶粒並把它翻成已下載
+  function onLanded(line) {
+    const m = /^\[(ok|dup)\] (\S+)\t([^\t]*)\t(.*)$/.exec(line);
+    if (!m) return;
+    const [, , source, path, title] = m;
+    const it = items.find((x) => x.source === source && x.title === title && x.status !== "done");
+    if (!it) return;
+    it.status = "done";
+    it.path = path;
+    picked.delete(it.id);
+    const d = dieIndex.get(it.id);
+    if (d) {
+      moveProbe(it.id);
+      d.rect.setAttribute("fill", "#BCC5CF");
+      d.rect.classList.remove("dim");
+      if (!reduceMotion) {
+        d.rect.classList.remove("landed");
+        void d.rect.getBBox();
+        d.rect.classList.add("landed");
+      }
+    }
+    renderTable();
+  }
+
+  // ----- 排程 -----
+  function renderScheduleSources(selected) {
+    const box = $("schSources");
+    box.replaceChildren();
+    for (const s of meta.sources) {
+      const input = el("input", { type: "checkbox", value: s.id });
+      input.checked = selected.includes(s.id);
+      box.append(el("label", { class: "check" }, input, s.name));
+    }
+  }
+  function fillSchedule(sch, { form = true } = {}) {
+    if (form) {
+      $("schEnabled").checked = sch.enabled;
+      $("schTime").value = sch.time;
+      $("schLookback").value = sch.lookback_days;
+      $("schLimit").value = sch.limit_per_source;
+      renderScheduleSources(sch.sources);
+    }
+    const line = $("schedLine");
+    line.replaceChildren();
+    if (sch.enabled && sch.next_run) {
+      line.append(el("span", { text: `每天 ${sch.time} 自動收錄` }), el("span", { text: `下次 ${fmtTime(sch.next_run)}` }));
+    } else {
+      line.append(el("span", { text: "自動收錄未啟用" }));
+    }
+    const r = sch.last_result;
+    $("schLast").textContent = fmtTime(r?.finished_at);
+    $("schResult").textContent = r
+      ? `新落地 ${r.landed} 篇，已有 ${r.skipped + (r.duplicates || 0)} 篇，失敗 ${r.failed} 篇${r.cancelled ? "（已取消）" : ""}`
+      : "—";
+    $("schErrors").replaceChildren(...(r?.errors || []).slice(0, 6).map((e) => {
+      const src = String(e).split(":")[0];
+      return el("li", { title: e, text: `${nameOf(src)}：${friendly(e)}` });
+    }));
+  }
+
+  // ----- 已下載 -----
+  async function loadFiles() {
+    const data = await api("/api/files?limit=300");
+    const body = $("filesBody");
+    body.replaceChildren();
+    for (const f of data.files) {
+      body.append(el("div", { class: `row${f.exists ? "" : " gone"}`, title: f.exists ? null : "檔案已不在落地目錄" },
+        el("span", { class: "cell date", text: fmtTime(f.at) }),
+        el("span", { class: "cell org", text: nameOf(f.source) }),
+        el("span", { class: "cell" }, el("span", { class: "t", text: f.title || "" })),
+        el("span", { class: "cell path-cell", text: f.path }),
+        el("span", { class: "cell size", text: fmtSize(f.bytes) }),
+      ));
+    }
+    $("filesEmpty").hidden = data.files.length > 0;
+    $("filesTable").hidden = data.files.length === 0;
+  }
+
+  // ----- 狀態 -----
+  function renderStatus() {
+    const job = status.job;
+    if (!job.running) { progress = { done: 0, total: 0 }; $("runLast").textContent = ""; }
+    document.body.classList.toggle("busy", job.running);
+    $("running").hidden = !job.running;
+    $("schedLine").hidden = job.running;
+    $("runKind").textContent = KIND_TEXT[job.kind] || "執行中";
+    $("btnDiscover").disabled = job.running;
+    $("btnRunNow").disabled = job.running || !!meta?.out_dir_problem;
+    renderSources();
+    fillSchedule(status.schedule, { form: false });
+    updateBar();
+  }
+  // 以完成時間判斷「有新的一輪結束了」：工作快到來不及被看到執行中時也不會漏掉
+  async function refreshStatus() {
+    status = await api("/api/status");
+    renderStatus();
+    const job = status.job;
+    const mark = `${job.kind}|${job.started_at}|${job.finished_at}`;
+    if (!job.running && job.finished_at && mark !== handledFinish) {
+      handledFinish = mark;
+      onJobFinished(job);
+    }
+  }
+  async function onJobFinished(job) {
+    if (job.error) { toast(`失敗：${job.error}`, { error: true }); return; }
+    const s = job.summary || {};
+    if (job.kind === "discover") {
+      await loadPreview({ autoPick: true });
+      showView("preview");
+      const n = items.filter((it) => it.status === "new").length;
+      toast(s.errors?.length ? `找到 ${items.length} 篇，其中 ${n} 篇未下載；${s.errors.length} 個來源有問題` : `找到 ${items.length} 篇，其中 ${n} 篇未下載`);
+    } else {
+      await loadPreview();
+      if (view === "files") await loadFiles();
+      toast(`新落地 ${s.landed ?? 0} 篇${s.failed ? `，失敗 ${s.failed} 篇` : ""}${s.cancelled ? "（已取消）" : ""}`, { error: !!s.failed && !s.landed });
+    }
+  }
+
+  // 執行列只顯示一般用語：把 log 行轉成「來源名稱＋進度」
+  let progress = { done: 0, total: 0 };
+  function friendlyLine(line) {
+    let m;
+    if ((m = /^== 下載 (\S+)：(\d+) 篇 ==$/.exec(line))) { progress.total += Number(m[2]); return `${nameOf(m[1])} ${m[2]} 篇`; }
+    if ((m = /^== (\S+?)（/.exec(line))) return `搜尋 ${nameOf(m[1])}`;
+    if ((m = /^增量：(\S+) 從 (\S+) 起$/.exec(line))) return `收錄 ${nameOf(m[1])}，從 ${m[2]} 起`;
+    if ((m = /^\[(ok|dup)\] (\S+)\t[^\t]*\t(.*)$/.exec(line))) {
+      progress.done += 1;
+      const n = progress.total ? `${progress.done}／${progress.total}` : `${progress.done}`;
+      return `已落地 ${n}　${m[3]}`;
+    }
+    if ((m = /^\s*發現 (\d+) 篇候選$/.exec(line))) return `找到 ${m[1]} 篇`;
+    return null;
+  }
+
+  function connectEvents() {
+    const es = new EventSource("/api/events");
+    const log = $("log");
+    es.addEventListener("hello", () => { log.textContent = ""; });
+    es.addEventListener("log", (ev) => {
+      const { line } = JSON.parse(ev.data);
+      const nice = friendlyLine(line);
+      if (nice) $("runLast").textContent = nice;
+      const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 8;
+      log.append(line + "\n");
+      if (atBottom) log.scrollTop = log.scrollHeight;
+      onLanded(line);
+    });
+    es.addEventListener("status", () => { refreshStatus().catch(() => {}); });
+  }
+
+  function showView(name) {
+    view = name;
+    for (const b of document.querySelectorAll("nav.views button")) b.setAttribute("aria-selected", String(b.dataset.view === name));
+    for (const p of document.querySelectorAll("[data-panel]")) p.hidden = p.dataset.panel !== name;
+    if (name === "files") loadFiles().catch(fail);
+  }
+
+  function bind() {
+    for (const b of document.querySelectorAll("nav.views button")) b.addEventListener("click", () => showView(b.dataset.view));
+    $("btnAll").addEventListener("click", () => {
+      const boxes = [...document.querySelectorAll("#sourceList input")];
+      const allOn = boxes.every((i) => i.checked);
+      boxes.forEach((i) => { i.checked = !allOn; });
+      $("btnAll").textContent = allOn ? "全選" : "清除";
+    });
+    for (const b of document.querySelectorAll("#filters button")) {
+      b.addEventListener("click", () => {
+        filter = b.dataset.filter;
+        for (const x of document.querySelectorAll("#filters button")) x.setAttribute("aria-pressed", String(x === b));
+        renderTable();
+      });
+    }
+    $("checkAll").addEventListener("change", (ev) => {
+      for (const it of visibleItems().filter(selectable)) ev.target.checked ? picked.add(it.id) : picked.delete(it.id);
+      renderWafer();
+      renderTable();
+    });
+    $("force").addEventListener("change", () => loadPreview().catch(() => {}));
+    $("headed").addEventListener("change", () => { if ($("headed").checked) $("browser").checked = true; });
+    $("browser").addEventListener("change", () => { if (!$("browser").checked) $("headed").checked = false; });
+
+    $("searchForm").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const sources = selectedSources();
+      if (!sources.length) { toast("先在左邊勾選要搜尋的來源", { error: true }); return; }
+      try {
+        await api("/api/discover", { method: "POST", body: {
+          sources,
+          limit: $("limit").value ? Number($("limit").value) : null,
+          since: $("since").value || null, until: $("until").value || null,
+          enrich_titles: $("enrich").checked, browser: $("browser").checked, headed: $("headed").checked,
+        } });
+        await refreshStatus();
+      } catch (e) { fail(e); }
+    });
+    $("btnDownload").addEventListener("click", async () => {
+      try {
+        await api("/api/download", { method: "POST", body: { ids: [...picked], force: $("force").checked } });
+        await refreshStatus();
+      } catch (e) { fail(e); }
+    });
+    $("btnCancel").addEventListener("click", () => api("/api/cancel", { method: "POST" }).catch(fail));
+    $("scheduleForm").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      try {
+        const sch = await api("/api/schedule", { method: "PUT", body: {
+          enabled: $("schEnabled").checked, time: $("schTime").value,
+          sources: [...document.querySelectorAll("#schSources input:checked")].map((i) => i.value),
+          lookback_days: Number($("schLookback").value), limit_per_source: Number($("schLimit").value),
+        } });
+        fillSchedule(sch);
+        toast("排程已儲存");
+      } catch (e) { fail(e); }
+    });
+    $("btnRunNow").addEventListener("click", async () => {
+      try {
+        await api("/api/schedule/run", { method: "POST" });
+        await refreshStatus();
+      } catch (e) { fail(e); }
+    });
+    bindWafer();
+  }
+
+  async function init() {
+    meta = await api("/api/meta");
+    $("destPath").textContent = meta.out_dir;
+    $("dest").title = meta.out_dir_problem || meta.out_dir;
+    $("dest").classList.toggle("bad", !!meta.out_dir_problem);
+    if (!meta.cloakbrowser) {
+      for (const id of ["browser", "headed"]) $(id).disabled = true;
+      for (const id of ["browserRow", "headedRow"]) $(id).classList.add("disabled");
+    }
+    bind();
+    status = await api("/api/status");
+    handledFinish = `${status.job.kind}|${status.job.started_at}|${status.job.finished_at}`;
+    renderStatus();
+    fillSchedule(status.schedule);
+    await loadPreview({ autoPick: true });
+    connectEvents();
+    if (meta.out_dir_problem) toast(meta.out_dir_problem, { error: true });
+  }
+
+  init().catch(fail);
+})();
+</script>
+</body>
+</html>
