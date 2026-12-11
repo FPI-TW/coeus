@@ -29,6 +29,7 @@
 from __future__ import annotations
 
 import hashlib
+import html as html_lib
 import os
 import re
 import time
@@ -145,6 +146,17 @@ class HttpClient:
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 403 and self.browser is not None:
                 return self.browser.get_text(url)
+            raise
+
+    def get_text_and_url(self, url: str) -> tuple[str, str]:
+        """同 get_text，另回轉址後的最終網址：相對連結要用它當基底，不能用請求的網址。"""
+        try:
+            r = self.get(url)
+            r.raise_for_status()
+            return r.text, str(r.url)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 403 and self.browser is not None:
+                return self.browser.get_text(url), url
             raise
 
     def get_bytes(self, url: str, *, max_bytes: int = MAX_PDF_BYTES) -> tuple[bytes, str]:
@@ -348,11 +360,17 @@ def _pdf_links(html: str, base: str) -> list[str]:
     return out
 
 
+def _clean_text(raw: str) -> str:
+    """HTML 片段轉純文字：去標籤、還原 `&quot;` 這類實體、壓空白。"""
+    text = html_lib.unescape(re.sub(r"<[^>]+>", " ", raw))
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def _title_from_html(html: str) -> str:
     m = _TITLE_TAG.search(html)
     if not m:
         return ""
-    t = re.sub(r"\s+", " ", m.group(1)).strip()
+    t = _clean_text(m.group(1))
     for sep in (" | ", " — ", " - "):
         if sep in t:
             t = t.split(sep)[0].strip()
@@ -416,6 +434,25 @@ def _date_from_month_year_slug(text: str) -> str | None:
         except ValueError:
             return None
     return None
+
+
+_STEM_DIGITS = re.compile(r"(?<!\d)(20\d{6}|\d{6})(?:_\d{1,2})?$")
+
+
+def _date_from_stem_digits(url: str) -> str | None:
+    """檔名結尾的 `YYYYMMDD` 或 `YYMMDD`（野村資產管理：`…261120_02.pdf`、`…20261106.pdf`）。"""
+    m = _STEM_DIGITS.search(Path(urlparse(url).path).stem)
+    if not m:
+        return None
+    raw = m.group(1)
+    if len(raw) == 8:
+        y, mo, d = int(raw[:4]), int(raw[4:6]), int(raw[6:])
+    else:
+        y, mo, d = 2000 + int(raw[:2]), int(raw[2:4]), int(raw[4:])
+    try:
+        return date(y, mo, d).isoformat()
+    except ValueError:
+        return None
 
 
 def _date_from_dir_path(path: str) -> str | None:
@@ -537,9 +574,10 @@ DIR_LISTINGS = (
 
 def discover_dir(http: HttpClient, *, limit: int | None = None) -> list[Candidate]:
     article_re = re.compile(
-        r"""href=["'](/report/research/[^"']+\d{8}_\d+\.html)["'][^>]*>([^<]{0,200})""",
-        re.I,
+        r"""href=["'](/report/research/[^"']+\d{8}_\d+\.html)["'][^>]*>(.*?)</a>""",
+        re.I | re.S,
     )
+    title_re = re.compile(r"""<p[^>]*class=["'][^"']*\btitle\b[^"']*["'][^>]*>(.*?)</p>""", re.I | re.S)
     seen: set[str] = set()
     out: list[Candidate] = []
     for listing in DIR_LISTINGS:
@@ -554,7 +592,12 @@ def discover_dir(http: HttpClient, *, limit: int | None = None) -> list[Candidat
             seen.add(path)
             article = _abs("https://www.dir.co.jp", path)
             pdf = article[:-5] + ".pdf" if article.endswith(".html") else None
-            title = re.sub(r"\s+", " ", anchor).strip() or path.rsplit("/", 1)[-1].replace(".html", "")
+            # 列表的 <a> 包著標題、副標、日期；有 <p class="title"> 就只取它。
+            tm = title_re.search(anchor)
+            title = (
+                _clean_text(tm.group(1) if tm else anchor)[:200]
+                or path.rsplit("/", 1)[-1].replace(".html", "")
+            )
             out.append(Candidate(
                 source="dir",
                 title=title,
@@ -627,15 +670,16 @@ def discover_nomura_holdings(http: HttpClient, *, limit: int | None = None) -> l
 
 def discover_nomura_am(http: HttpClient, *, limit: int | None = None) -> list[Candidate]:
     url = "https://www.nomura-am.co.jp/english/investors/"
-    html = http.get_text(url)
+    # 這個網址會 301 到 global.nomura-am.co.jp；相對連結要以最終網址解析，否則組出 404。
+    html, base = http.get_text_and_url(url)
     out: list[Candidate] = []
     for m in re.finditer(
         r"""href=["']([^"']+\.pdf[^"']*)["'][^>]*>([^<]{0,160})""",
         html,
         re.I,
     ):
-        pdf = _abs(url, m.group(1))
-        title = re.sub(r"\s+", " ", m.group(2)).strip() or Path(urlparse(pdf).path).stem
+        pdf = _abs(base, m.group(1))
+        title = _clean_text(m.group(2)) or Path(urlparse(pdf).path).stem
         # 略過純媒體新聞稿檔名雜湊，保留 insights／cio 類
         low = pdf.lower()
         if "/media/pdf/" in low and "insight" not in title.lower() and "cio" not in title.lower():
@@ -645,7 +689,7 @@ def discover_nomura_am(http: HttpClient, *, limit: int | None = None) -> list[Ca
             title=title[:200].rstrip(":").strip(),
             article_url=url,
             pdf_url=pdf,
-            report_date=_date_from_iso_text(title) or _date_from_dir_path(pdf),
+            report_date=_date_from_iso_text(title) or _date_from_dir_path(pdf) or _date_from_stem_digits(pdf),
             hint="nomura-am-investors",
         ))
         if limit is not None and len(out) >= limit:

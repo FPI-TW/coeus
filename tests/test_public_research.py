@@ -92,7 +92,8 @@ PDF_BYTES = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF
 
 
 def _client(handler) -> HttpClient:
-    return HttpClient(delay=0, client=httpx.Client(transport=httpx.MockTransport(handler)))
+    # 正式的 HttpClient 會跟隨轉址；測試用的 Client 也要一致。
+    return HttpClient(delay=0, client=httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True))
 
 
 class GoldmanSachsTests(unittest.TestCase):
@@ -232,6 +233,39 @@ def _dir_candidate(n: int, *, title: str = "測試報告", day: str = "2026-01-0
         pdf_url=f"https://www.dir.co.jp/report/research/x/20260101_{n}.pdf",
         report_date=day,
     )
+
+
+class ListingParseTests(unittest.TestCase):
+    def test_dir_title_from_nested_markup(self):
+        listing = (
+            '<a class="c-newsList-link" href="/report/research/policy-analysis/x/20261211_026248.html">'
+            '<p class="title">介護保険の2割負担拡大</p><p class="text">副題</p>'
+            '<div><p class="date">2026年12月11日</p></div></a>'
+        )
+        with _client(lambda req: httpx.Response(200, text=listing)) as http:
+            found = discover_dir(http, limit=1)
+        self.assertEqual(found[0].title, "介護保険の2割負担拡大")
+        self.assertEqual(found[0].report_date, "2026-12-11")
+
+    def test_nomura_am_unescapes_title_and_reads_stem_date(self):
+        from scripts._public_research import discover_nomura_am
+
+        page = (
+            '<a href="/latest-news/pdf/japan_insights_market_strategy261120_02.pdf">'
+            'Japan Insights: Strength Amid a &quot;Reverse Trump Trade&quot;</a>'
+            '<a href="/latest-news/pdf/japan_insights_market_strategy20261106.pdf">Changing Rate Dynamics</a>'
+        )
+        def handler(req: httpx.Request) -> httpx.Response:
+            if req.url.host == "www.nomura-am.co.jp":
+                return httpx.Response(301, headers={"location": "https://global.nomura-am.co.jp/"})
+            return httpx.Response(200, text=page)
+
+        with _client(handler) as http:
+            found = discover_nomura_am(http)
+        self.assertEqual(found[0].title, 'Japan Insights: Strength Amid a "Reverse Trump Trade"')
+        self.assertTrue(found[0].pdf_url.startswith("https://global.nomura-am.co.jp/latest-news/pdf/"))
+        self.assertEqual(found[0].report_date, "2026-11-20")
+        self.assertEqual(found[1].report_date, "2026-11-06")
 
 
 class NasFilenameTests(unittest.TestCase):
