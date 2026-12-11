@@ -981,10 +981,17 @@ def list_sources() -> list[tuple[str, str]]:
     return [(k, str(v["label"])) for k, v in SOURCES.items()]
 
 
+# NAS 研報匯入資料夾（`\\192.168.1.100\投資研究處\02.研究資源\研報自動匯入`，見
+# deploy/systemd/mount-nas-research）的可寫掛載點。同步用的 /mnt/nas-research 是唯讀掛載，
+# 寫不進去，所以另掛一個可寫的；落在 `外資公開研究/<來源>/` 底下，同步殼的 rsync 遞迴會一起帶走。
+DEFAULT_NAS_MOUNT = Path("/mnt/nas-research-rw")
+DEFAULT_OUT_DIR = DEFAULT_NAS_MOUNT / "外資公開研究"
+
+
 def default_out_dir() -> Path:
-    """落地目錄：環境變數 PUBLIC_RESEARCH_OUT（指向 NAS 匯入資料夾）；沒設就落在本機狀態目錄底下。"""
+    """落地目錄：環境變數 PUBLIC_RESEARCH_OUT 優先，否則是 NAS 匯入資料夾底下的 `外資公開研究/`。"""
     raw = os.environ.get("PUBLIC_RESEARCH_OUT", "").strip()
-    return Path(raw).expanduser() if raw else DEFAULT_STATE_DIR / "landing"
+    return Path(raw).expanduser() if raw else DEFAULT_OUT_DIR
 
 
 def parse_ymd(raw: str | None, *, label: str) -> str | None:
@@ -1307,7 +1314,16 @@ def cloakbrowser_available() -> bool:
 
 
 def check_out_dir(out_dir: Path) -> str | None:
-    """落地目錄存在且可寫就回 None，否則回錯誤說明（NAS 沒掛上時最常見）。"""
+    """落地目錄存在且可寫就回 None，否則回錯誤說明（NAS 沒掛上時最常見）。
+
+    NAS 已掛上、只差 `外資公開研究/` 子資料夾時自動建立；掛載點本身不在就不建，
+    免得在本機磁碟上建出同名目錄、檔案靜靜落在本機。
+    """
+    if not out_dir.is_dir() and out_dir.parent.is_dir() and os.path.ismount(out_dir.parent):
+        try:
+            out_dir.mkdir()
+        except OSError:
+            pass
     if not out_dir.is_dir():
         return f"落地目錄不存在：{out_dir}"
     probe = out_dir / f".write-probe-{os.getpid()}"

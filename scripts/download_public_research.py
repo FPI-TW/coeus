@@ -88,7 +88,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--all", action="store_true", help="跑全部來源")
     p.add_argument(
         "--out", type=Path, default=None,
-        help="落地目錄（NAS 匯入資料夾；預設讀 PUBLIC_RESEARCH_OUT，沒設則落在狀態目錄的 landing/）",
+        help="落地目錄（預設 PUBLIC_RESEARCH_OUT，沒設則是 /mnt/nas-research-rw/外資公開研究）",
     )
     p.add_argument(
         "--state-dir", type=Path, default=DEFAULT_STATE_DIR,

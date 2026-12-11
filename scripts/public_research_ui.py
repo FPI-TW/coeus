@@ -1,10 +1,14 @@
-"""外資公開研報下載：本機小工具網頁（只綁 loopback，不經 Coeus 登入）。
+r"""外資公開研報下載：本機小工具網頁（只綁 loopback，不經 Coeus 登入）。
 
 啟動::
 
-    PUBLIC_RESEARCH_OUT=/mnt/<NAS 匯入資料夾>/外資公開研究 \\
-        uv run python scripts/public_research_ui.py
-    # 瀏覽器開 http://127.0.0.1:8101/
+    # NAS 研報匯入資料夾的可寫掛載（同步用的 /mnt/nas-research 是唯讀，不能共用）
+    sudo mkdir -p /mnt/nas-research-rw
+    sudo mount -t drvfs '\\192.168.1.100\投資研究處\02.研究資源\研報自動匯入' /mnt/nas-research-rw \
+        -o uid=1000,gid=1000
+
+    uv run python scripts/public_research_ui.py
+    # 瀏覽器開 http://127.0.0.1:8101/；檔案落在 /mnt/nas-research-rw/外資公開研究/<來源>/
 
 流程：勾來源 → 搜尋（預覽清單，標出已下載過的）→ 勾要的 → 下載到 NAS 落地目錄，之後由既有的
 NAS 同步照常入庫。另有每日排程的增量收錄（工具開著時才會跑；要常駐請改用 CLI 的
@@ -489,7 +493,10 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="外資公開研究下載小工具（只綁本機）")
     p.add_argument("--host", default=DEFAULT_HOST, help=f"綁定位址，只接受本機位址（預設 {DEFAULT_HOST}）")
     p.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"埠號（預設 {DEFAULT_PORT}）")
-    p.add_argument("--out", type=Path, default=None, help="落地目錄（NAS 匯入資料夾；預設讀 PUBLIC_RESEARCH_OUT）")
+    p.add_argument(
+        "--out", type=Path, default=None,
+        help="落地目錄（預設 PUBLIC_RESEARCH_OUT，沒設則是 /mnt/nas-research-rw/外資公開研究）",
+    )
     p.add_argument("--state-dir", type=Path, default=DEFAULT_STATE_DIR, help="下載紀錄、健康度、排程設定")
     p.add_argument("--no-scheduler", action="store_true", help="不跑排程（只手動）")
     args = p.parse_args(argv)
