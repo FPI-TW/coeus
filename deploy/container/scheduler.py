@@ -105,6 +105,7 @@ HOST_LAYER: dict[str, str] = {
     "report-mark-linebot-health.timer": "LINE bot 探針",
     "report-mark-linebot-incident.timer": "事件處理（P5／Slack）",
     "report-mark-rerank-health.timer": "遠端 rerank 探針",
+    "report-mark-rerank-idle.timer": "遠端 rerank Pod 閒置自動關",
     "report-mark-rerank-incident.timer": "事件處理（P5／Slack）",
     "report-mark-security-health.timer": "安全事件探針（P5）",
     "report-mark-security-incident.timer": "事件處理（P5／Slack）",

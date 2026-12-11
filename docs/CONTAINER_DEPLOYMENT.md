@@ -164,6 +164,7 @@ docker compose up -d
 | `report-mark-linebot-health.timer` | 廷豐主機層 | LINE bot 探針 <!-- export-omit --> |
 | `report-mark-linebot-incident.timer` | 廷豐主機層 | 事件處理 <!-- export-omit --> |
 | `report-mark-rerank-health.timer` | 廷豐主機層 | 遠端 rerank 探針 <!-- export-omit --> |
+| `report-mark-rerank-idle.timer` | 廷豐主機層 | 遠端 rerank Pod 閒置自動關 <!-- export-omit --> |
 | `report-mark-rerank-incident.timer` | 廷豐主機層 | 事件處理 <!-- export-omit --> |
 | `report-mark-security-health.timer` | 廷豐主機層 | 安全事件探針 <!-- export-omit --> |
 | `report-mark-security-incident.timer` | 廷豐主機層 | 事件處理 <!-- export-omit --> |
@@ -331,11 +332,14 @@ uv run python scripts/rerank_pod.py on --yes
 uv run python scripts/rerank_pod.py off --yes
 ```
 
+忘了關也會自己關：辦公室主機的 `report-mark-rerank-idle.timer` 每 5 分鐘跑一次 `idle-check`，Pod 在跑而連續 30 分鐘沒有真實問答就關掉並送 Slack 通知（見下面「閒置自動關」）。
+
 | 子命令 | 作用 |
 |---|---|
 | `on` | 找名稱是 `coeus-rerank-tei` 的 Pod：在跑就沿用；停著就啟動，啟動不了（那台機器的 GPU 被租走）就新建一台，新的驗證通過後刪掉舊的；沒有就新建。等 `/health`、驗 `/info` 與不帶金鑰的 `/rerank` 回 401，再把網址寫進目標環境的 `.env`、重啟 web、等 `/readyz`。Pod 被刪掉或回收時也是跑它 |
 | `off` | 把目標環境的 `RERANK_REMOTE_URL` 清空、重啟 web、等 `/readyz`，再停止 Pod。先清環境再停 Pod，web 沒有指著一台停掉的 Pod 的時段。只關其中一個環境（`--targets`）而另一個還指向這台 Pod 時，Pod 不停 |
 | `status` | 印出 Pod、兩個環境 `.env` 的 `RERANK_REMOTE_URL`、每個網址的 `/health`。不改任何東西 |
+| `idle-check` | 給 timer 跑，不問任何問題、不需要 `--yes`。沒有在跑的 Pod 就什麼都不做；Pod 在跑而閒置達門檻就清空指向它的環境、停 Pod、送 Slack 通知 |
 
 | 旗標 | 作用 |
 |---|---|
@@ -352,6 +356,17 @@ uv run python scripts/rerank_pod.py off --yes
 - 任一步失敗就停，並印出 Pod 與兩個環境當下的實際狀態。`on` 的 Pod 驗證沒過（`/health` 逾時、`/info` 的模型不符、不帶金鑰的 `/rerank` 不是 401）時不改任何環境，本次新建的 Pod 會刪掉、本次啟動的會停回去。環境改到一半失敗（例如測試環境改了、EC2 連不上）時，修好原因後再跑一次同一個指令，已經改好的那一邊會略過。
 - web 重啟期間問答中斷，約一分鐘。接好之後 web 的啟動日誌不應有 `remote rerank serves …` 或 `remote rerank unreachable at warmup`。
 - 停著的 Pod 只收磁碟的費用；`on` 新建的 Pod 要重新下載權重，`/health` 要幾分鐘才回 200。
+
+##### 閒置自動關
+
+`scripts/rerank_pod.py idle-check` 由 `report-mark-rerank-idle.timer` 每 5 分鐘跑一次（只裝在辦公室主機；安裝與通知內容見 `docs/production_resilience.md`「遠端 rerank 閒置自動關」）。
+
+- **判準**：讀 Pod 的 `/metrics`（不需金鑰）的兩個累計值，與上一輪的讀數比。`te_request_count` 每個 `/rerank` 請求加 1，`te_predict_count` 請求裡每一段文字加 1。探針的請求只帶一段文字（兩者各加 1），問答一次送多段候選，所以「`te_predict_count` 的增量大於 `te_request_count` 的增量」＝這段期間有真實問答、重新計時；否則算閒置。探針打了幾次、有幾個環境在探都不影響。只帶一段候選的問答與探針分不出來，不算使用。
+- **門檻**：連續閒置 30 分鐘。在 `/etc/default/report-mark-sync` 加一行 `RERANK_IDLE_MINUTES=<分鐘>` 可改（或 `--idle-minutes`）；從第一次看到這台 Pod 在跑的那一輪起算，`on` 啟動或新建 Pod 後重新計時。
+- **關的範圍**：只動 `RERANK_REMOTE_URL` 指向這台 Pod 的環境。正式環境與 `off` 相同（經 ssh 清空、重啟 web、等 `/readyz`）；測試環境只清 `.env`、**不重啟 web**（重啟要 sudo，timer 不能問密碼），通知裡帶重啟指令。重啟之前測試環境的 web 還指著停掉的 Pod，問答自動退回本機 CPU、候選數 16；探針讀的是 `.env`，回 `3`、不告警。兩個環境處理完才停 Pod。
+- **連不上正式環境**（多半是 AWS SSO 過期）：什麼都不改、Pod 不停，送「閒置但無法自動關」的通知，之後每 60 分鐘最多一則（`--notify-interval-minutes`）；`aws sso login` 之後下一輪會自己關，或手動 `off --yes`。停 Pod 失敗、正式環境重啟沒完成也是這一類通知。
+- `/metrics` 沒有回應（Pod 還在開機）那一輪不判定；有請求數而讀不出 `te_predict_count` 時不關、退出碼 1。帳號裡同時有多台 `coeus-rerank-tei` 時拒絕、退出碼 1。
+- 狀態（上次讀數、閒置起點、上次通知時間）在部署目錄的 `data/rerank_idle_state.json`（`--state-file`）；刪掉它就是重新計時。
 
 `scripts/recreate_rerank_pod.py` 是同一組函式的單步版本：只建一台新 Pod 並驗證（預設 Secure Cloud），`--apply test` 或 `--apply ec2 --yes` 接到單一環境，`--pod-id` 沿用已建好的 Pod，`--delete-old <id>` 在新的接好後刪掉舊的。它不重啟測試環境的 web（印出指令），也不停止 Pod。
 <!-- export-omit:end -->

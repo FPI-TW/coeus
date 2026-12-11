@@ -1,0 +1,30 @@
+[Unit]
+Description=遠端 rerank Pod 閒置自動關（Pod 在跑而連續 RERANK_IDLE_MINUTES 分鐘沒有真實問答就清空環境並停 Pod）
+# 只裝在辦公室主機：RunPod 的帳號金鑰（~/.config/report-mark/runpod-api.key）只在這一台，正式環境經 ssh 處理。
+# 跑的是 scripts/rerank_pod.py idle-check（只用標準庫）：沒有在跑的 Pod 就什麼都不做。判準、通知內容與處置見
+# docs/production_resilience.md「遠端 rerank 閒置自動關」。
+After=network-online.target
+Wants=network-online.target
+# **刻意不宣告 OnFailure**：關不成（連不上正式環境、停不了 Pod）時腳本自己送 Slack 通知並節流；
+# 每 5 分鐘一輪再接一個沒有去重的告警器只會洗版。
+
+[Service]
+Type=oneshot
+User=kashionz
+Group=kashionz
+# HOME 硬編碼，不可用 %h：系統層 unit 的 %h 一律解析為 /root，不受 User= 影響。ssh 的設定與 AWS SSO 的快取都在 HOME 底下。
+Environment=HOME=/home/kashionz
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# REPORT_MARK_ROOT、SYNC_PATH_EXTRA；要改門檻就在這個檔加一行 RERANK_IDLE_MINUTES=<分鐘>（預設 30）。
+EnvironmentFile=-/etc/default/report-mark-sync
+# webhook secret 的落點，與 report-mark-incident.service 共用同一個檔（0600 root:root）。
+EnvironmentFile=-/etc/report-mark/alert.env
+# SYNC_PATH_EXTRA 要含 aws CLI 的目錄：ssh 到正式環境的 ProxyCommand 會呼叫它。
+# 用系統的 python3、不經 uv／.venv：腳本只用標準庫，venv 壞掉時照樣能關 Pod。
+ExecStart=/usr/bin/bash -c 'export PATH="${SYNC_PATH_EXTRA:+$SYNC_PATH_EXTRA:}$PATH"; cd "${REPORT_MARK_ROOT:?set REPORT_MARK_ROOT in /etc/default/report-mark-sync}" && exec /usr/bin/python3 scripts/rerank_pod.py idle-check'
+# 最壞情況＝真的要關的那一輪：ssh 讀 .env、替換、重啟 web、等 /readyz（上限 300 秒）再停 Pod。
+# 超過 timer 的 5 分鐘間隔沒有關係：oneshot 還在跑時 timer 不會再起一個。
+TimeoutStartSec=480
+
+[Install]
+WantedBy=multi-user.target

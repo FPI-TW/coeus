@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""遠端 GPU rerank Pod 的開、關與現況：`on`／`off`／`status`。
+"""遠端 GPU rerank Pod 的開、關、現況與閒置自動關：`on`／`off`／`status`／`idle-check`。
 
 遠端 rerank 只在展示時開，平常關著；測試環境（辦公室主機）與正式環境（EC2）共用同一台 Pod。在辦公室主機由人
 執行（RunPod 的帳號金鑰只放這台）。只用標準庫；建 Pod、TEI 驗證、`.env` 替換、EC2 的 ssh 步驟都用
@@ -10,17 +10,30 @@
 - `off`：把目標環境的 `RERANK_REMOTE_URL` 清空（web 走本機 CPU、探針回 3＝不適用）、重啟 web、等 `/readyz`，
   再停掉 Pod。先清環境再停 Pod，web 不會有指著一台停掉的 Pod 的時段。還有別的環境指著它時不停。
 - `status`：Pod、兩個環境的 `RERANK_REMOTE_URL`、`/health`。唯讀。
+- `idle-check`：給 timer 跑（`report-mark-rerank-idle.timer`），不問任何問題。Pod 在跑而連續 `--idle-minutes` 分鐘
+  沒有真實問答的 rerank 請求，就把指向這台 Pod 的環境清空再停 Pod，並送 Slack 通知。沒有在跑的 Pod 就什麼都不做。
+  - 判準：TEI 的 `/metrics`（不需金鑰）有兩個累計值——`te_request_count`（每個 `/rerank` 請求加 1）與
+    `te_predict_count`（請求裡每一段文字加 1）。探針的 `/rerank` 只帶一段文字，兩者各加 1；問答一次送多段候選，
+    `te_predict_count` 加得比 `te_request_count` 多。所以兩次讀數之間「`te_predict_count` 的增量大於
+    `te_request_count` 的增量」＝有真實問答，否則＝閒置。不必知道探針打了幾次、有幾個環境在探。
+  - 正式環境照 `off` 經 ssh 清空並重啟 web；測試環境只清 `.env`、不重啟（重啟要 sudo，timer 不能問密碼），通知裡帶
+    重啟指令。重啟之前測試環境的 web 還指著停掉的 Pod，問答自動退回本機 CPU。
+  - 連不上正式環境（例如 AWS SSO 過期）時什麼都不改、Pod 不停，改送「閒置但無法自動關」的通知，每
+    `--notify-interval-minutes` 分鐘最多一則。
+  - 狀態（上次讀數、閒置起點、上次通知時間）在 `data/rerank_idle_state.json`；`on` 動過 Pod 會清掉它重新計時。
 
 目標含 EC2 時一律要 `--yes`，沒有就只印計畫、什麼都不做。開與關都冪等：環境已經是目標值就不改、不重啟。
 任一步失敗就停，印出 Pod 與兩個環境當下的實際狀態；本次新建或啟動的 Pod 驗證沒過會刪掉或停回去。
 
 金鑰只從檔案讀，不經 argv、不印出；環境只讀 `RERANK_REMOTE_URL` 那一行，不碰金鑰那一行。
 
-退出碼：0 完成、1 失敗（訊息在 stderr）、2 參數錯誤。
+退出碼：0 完成（`idle-check`：不必關或已關）、1 失敗（訊息在 stderr；`idle-check`：該關而沒關成）、2 參數錯誤。
 """
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import shlex
 import subprocess
 import sys
@@ -36,6 +49,11 @@ STOPPED_STATES = ("EXITED", "STOPPED")
 TARGETS = ("test", "ec2")
 LABELS = {"test": "測試環境", "ec2": "正式環境"}
 EMPTY = "（空，本機 CPU）"
+
+DEFAULT_STATE_FILE = str(Path(__file__).resolve().parents[1] / "data" / "rerank_idle_state.json")
+IDLE_MINUTES_ENV = "RERANK_IDLE_MINUTES"
+WEBHOOK_ENV = "REPORT_MARK_ALERT_WEBHOOK"  # 與 scripts/incident_handler.sh 同一個（/etc/report-mark/alert.env）
+IDLE_COMPONENT = "rerank_idle"
 
 # argv → 退出碼；stdin／stdout／stderr 直接接終端機（sudo 要能問密碼）。
 RunTty = Callable[[list[str]], int]
@@ -322,6 +340,8 @@ def cmd_on(ctx: Ctx, api: rr.RunPod, tei_key: str) -> None:
     if old_id:
         api.delete(old_id)
         ctx.say(f"已刪除啟動不了的舊 Pod {old_id}")
+    if created or started:
+        clear_idle_state(Path(a.state_file).expanduser())  # 計數器歸零了，閒置自動關重新計時
     for env in _targets(ctx):
         point_env(env, url, ctx)
     ctx.say("已經是開的，沒有改任何東西。" if not ctx.changed else "已開。")
@@ -368,6 +388,205 @@ def cmd_off(ctx: Ctx, api: rr.RunPod) -> None:
             ctx.changed = True
             ctx.say(f"已停止 Pod {pod_id}")
     ctx.say("已經是關的，沒有改任何東西。" if not ctx.changed else "已關。")
+
+
+# ── idle-check：閒置自動關 ────────────────────────────────────────────────────
+
+def parse_tei_metrics(text: str) -> tuple[float, float] | None:
+    """TEI `/metrics`（Prometheus 文字格式）→（`te_request_count` 各標籤合計, `te_predict_count`）。
+
+    計數器在第一次加 1 之前不會出現：兩個都沒有＝還沒有任何請求。有請求數而沒有 `te_predict_count` 時回 None——
+    那不是 rerank 的 TEI，或指標改名了，判不出閒置。"""
+    totals: dict[str, float] = {}
+    for line in text.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        name, _, value = line.rpartition(" ")
+        name = name.split("{", 1)[0].strip()
+        if name in ("te_request_count", "te_predict_count"):
+            try:
+                totals[name] = totals.get(name, 0.0) + float(value)
+            except ValueError:
+                return None
+    requests = totals.get("te_request_count", 0.0)
+    if requests > 0 and "te_predict_count" not in totals:
+        return None
+    return requests, totals.get("te_predict_count", 0.0)
+
+
+def load_idle_state(path: Path) -> dict | None:
+    """讀不到、不是預期的形狀都當作沒有（重新計時），不讓一個壞掉的狀態檔卡住或誤關。"""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("pod_id"), str):
+        return None
+    for key in ("requests", "predicts", "idle_since"):
+        if isinstance(data.get(key), bool) or not isinstance(data.get(key), (int, float)):
+            return None
+    return data
+
+
+def save_idle_state(path: Path, state: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def clear_idle_state(path: Path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+def notify_slack(ctx: Ctx, webhook: str, action: str, severity: str, reason: str, text: str) -> bool:
+    """送一則通知到既有的告警 webhook（格式比照 `scripts/incident_handler.sh`）。回傳有沒有送達。
+
+    網址是祕密：不印出、不進例外訊息（連線失敗的原因可能帶主機名，所以也不印）。"""
+    line = f"[report-mark][{severity}] {action} {IDLE_COMPONENT}: {text}"
+    ctx.say(f"通知：{line}")
+    if not webhook:
+        ctx.say(f"  沒有設 {WEBHOOK_ENV}，通知只記在這裡。")
+        return False
+    if not webhook.startswith(("http://", "https://")) or any(c.isspace() for c in webhook):
+        ctx.console.warn(f"  {WEBHOOK_ENV} 不是合法 URL（檢查 alert.env），通知沒有送出。")
+        return False
+    body = json.dumps({"component": IDLE_COMPONENT, "action": action, "severity": severity, "reason": reason,
+                       "text": line}, ensure_ascii=False).encode("utf-8")
+    try:
+        status, _ = ctx.http("POST", webhook, {"Content-Type": "application/json"}, body, 10.0)
+    except rr.TransportError:
+        ctx.console.warn("  webhook 投遞失敗（沒有回應）。")
+        return False
+    if not 200 <= status < 300:
+        ctx.console.warn(f"  webhook 投遞失敗（HTTP {status}）。")
+        return False
+    return True
+
+
+class IdleBlocked(Exception):
+    """閒置達門檻但關不成。`reason` 是封閉詞彙，`text` 給收通知的人看，`detail` 只進 journal。"""
+
+    def __init__(self, reason: str, text: str, detail: str):
+        super().__init__(text)
+        self.reason, self.text, self.detail = reason, text, detail
+
+
+def _idle_close(ctx: Ctx, api: rr.RunPod, pod_id: str) -> list[str]:
+    """清空指向這台 Pod 的環境、停 Pod。回傳清空了哪些環境（key）。先讀兩個環境再動手：讀不到正式環境就什麼都不改。"""
+    a = ctx.args
+    url = rr.proxy_url(pod_id)
+    local, ec2 = LocalEnv(ctx), Ec2Env(ctx)
+    try:
+        ec2_url = ec2.read()
+    except rr.RecreateError as e:
+        raise IdleBlocked("ec2_unreachable", "連不上正式環境（多半是 AWS SSO 過期），什麼都沒有改", str(e)) from e
+    try:
+        local_url = local.read()
+    except rr.RecreateError as e:
+        raise IdleBlocked("test_env_unreadable", "讀不到測試環境的 .env，什麼都沒有改", str(e)) from e
+
+    cleared: list[str] = []
+    if ec2_url == url:
+        ctx.say(f"{LABELS['ec2']}：{rr.ENV_KEY} 由 {url} 改成 {EMPTY}")
+        try:
+            rr.apply_ec2(a.ec2_host, a.ec2_dir, a.ec2_readyz_url, "", run=ctx.run, readyz_timeout=a.readyz_timeout,
+                         interval=5.0, clock=ctx.clock, sleep=ctx.sleep, console=ctx.console)
+        except rr.RecreateError as e:
+            raise IdleBlocked("ec2_apply_failed",
+                              "正式環境清空或重啟 web 沒有完成（.env 可能已清空，先確認正式環境的 web）", str(e)) from e
+        cleared.append("ec2")
+    if local_url == url:
+        ctx.say(f"{LABELS['test']}：{rr.ENV_KEY} 由 {url} 改成 {EMPTY}（只改 .env，不重啟）")
+        try:
+            local.write("")
+        except (rr.RecreateError, OSError) as e:
+            raise IdleBlocked("test_env_write_failed", "測試環境的 .env 改不了" + _cleared_note(cleared), str(e)) from e
+        cleared.append("test")
+    try:
+        status, detail = api.action(pod_id, "stop")
+    except rr.RecreateError as e:
+        status, detail = 599, str(e)
+    if status >= 300:
+        raise IdleBlocked("pod_stop_failed", "停止 Pod 失敗" + _cleared_note(cleared), f"HTTP {status}：{detail}")
+    ctx.say(f"已停止 Pod {pod_id}")
+    return cleared
+
+
+def _cleared_note(cleared: list[str]) -> str:
+    return f"（已清空：{'、'.join(LABELS[k] for k in cleared)}）" if cleared else ""
+
+
+def cmd_idle_check(ctx: Ctx, api: rr.RunPod, now: float, webhook: str) -> int:
+    a = ctx.args
+    state_path = Path(a.state_file).expanduser()
+    running = [p for p in find_pods(api, None, "自動關") if not is_stopped(p)]
+    if not running:
+        clear_idle_state(state_path)
+        ctx.say(f"沒有在跑的 {rr.POD_NAME}，什麼都不做。")
+        return 0
+    pod_id = running[0]["id"]
+    url = rr.proxy_url(pod_id)
+
+    try:
+        status, body = ctx.http("GET", f"{url}/metrics", {}, None, 15.0)
+        problem = "" if status == 200 else f"HTTP {status}"
+    except rr.TransportError as e:
+        problem = f"沒有回應（{e}）"
+    if problem:
+        ctx.say(f"Pod {pod_id} 在跑，但 {url}/metrics {problem}（可能還在開機）；本輪不判定。")
+        return 0
+    counts = parse_tei_metrics(body.decode("utf-8", "replace"))
+    if counts is None:
+        ctx.console.warn(
+            f"失敗：{url}/metrics 有 te_request_count 而讀不出 te_predict_count，判不出閒置；沒有改任何東西。")
+        return 1
+    requests, predicts = counts
+
+    prev = load_idle_state(state_path)
+    state = {"pod_id": pod_id, "requests": requests, "predicts": predicts, "idle_since": now, "checked_at": now}
+    if prev is None or prev["pod_id"] != pod_id or requests < prev["requests"] or predicts < prev["predicts"]:
+        ctx.say(f"Pod {pod_id}：第一筆讀數（或計數器歸零），從現在開始計時。")
+    elif predicts - prev["predicts"] > requests - prev["requests"]:
+        ctx.say(f"Pod {pod_id}：上次讀數之後有真實問答（請求 +{requests - prev['requests']:g}、"
+                f"文字段 +{predicts - prev['predicts']:g}），重新計時。")
+    else:
+        state["idle_since"] = prev["idle_since"]
+        if isinstance(prev.get("notified_at"), (int, float)):
+            state["notified_at"] = prev["notified_at"]
+    idle = max(0.0, now - state["idle_since"])
+    minutes = int(idle // 60)
+    if idle < a.idle_minutes * 60:
+        save_idle_state(state_path, state)
+        ctx.say(f"Pod {pod_id}：已閒置 {minutes} 分鐘（門檻 {a.idle_minutes:g} 分鐘），不動。")
+        return 0
+
+    ctx.say(f"Pod {pod_id}：已閒置 {minutes} 分鐘，達門檻 {a.idle_minutes:g} 分鐘，自動關。")
+    try:
+        cleared = _idle_close(ctx, api, pod_id)
+    except IdleBlocked as e:
+        ctx.console.warn(f"失敗：{e.text}。{e.detail}")
+        last = state.get("notified_at")
+        if last is None or now - last >= a.notify_interval_minutes * 60:
+            sent = notify_slack(
+                ctx, webhook, "BLOCKED", "WARNING", e.reason,
+                f"遠端 rerank 的 Pod {pod_id} 已閒置 {minutes} 分鐘但無法自動關：{e.text}。Pod 還在跑、持續計費。"
+                f"處置：在辦公室主機 aws sso login 後跑 {SELF} off --yes")
+            if sent:
+                state["notified_at"] = now
+        save_idle_state(state_path, state)
+        return 1
+    clear_idle_state(state_path)
+    parts = [f"遠端 rerank 的 Pod {pod_id} 已閒置 {minutes} 分鐘，已自動關閉（Pod 已停止"
+             + (f"；已清空：{'、'.join(LABELS[k] for k in cleared)}" if cleared else "") + "）。"]
+    if "test" in cleared:
+        parts.append(f"測試環境只改了 .env、web 還沒重啟（問答已退回本機 CPU），請在辦公室主機執行："
+                     f"sudo systemctl restart {rr.WEB_UNIT}")
+    notify_slack(ctx, webhook, "CLOSED", "INFO", "idle", "".join(parts))
+    return 0
 
 
 def _targets(ctx: Ctx) -> list:
@@ -428,6 +647,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help=f"EC2 的部署目錄（預設 {rr.DEFAULT_EC2_DIR}）")
     common.add_argument("--ec2-readyz-url", default=rr.DEFAULT_READYZ_URL, metavar="URL",
                         help=f"在 EC2 上探測的就緒網址（預設 {rr.DEFAULT_READYZ_URL}）")
+    common.add_argument("--state-file", default=DEFAULT_STATE_FILE, metavar="PATH",
+                        help="idle-check 的狀態檔（預設 repo 根的 data/rerank_idle_state.json）；on 動過 Pod 會清掉它")
 
     change = argparse.ArgumentParser(add_help=False)
     change.add_argument("--targets", type=_targets_arg, default=list(TARGETS), metavar="LIST",
@@ -445,7 +666,7 @@ def build_parser() -> argparse.ArgumentParser:
         epilog="展示前：rerank_pod.py on --yes　展示後：rerank_pod.py off --yes　"
                "只動測試環境：加 --targets test（不需要 --yes）。Pod 不見時跑 on，它會新建。",
     )
-    sub = p.add_subparsers(dest="command", required=True, metavar="{on,off,status}")
+    sub = p.add_subparsers(dest="command", required=True, metavar="{on,off,status,idle-check}")
     on = sub.add_parser(
         "on", parents=[common, change], help="開：啟動或新建 Pod、驗證、把網址寫進目標環境並重啟 web",
         description="開：有停著的 Pod 就啟動，啟動不了或沒有就新建；驗證後把網址寫進目標環境並重啟 web。")
@@ -460,14 +681,37 @@ def build_parser() -> argparse.ArgumentParser:
         description="關：把目標環境的 RERANK_REMOTE_URL 清空並重啟 web，再停止 Pod（還有別的環境指向它時不停）。")
     sub.add_parser("status", parents=[common], help="現況：Pod、兩個環境的 RERANK_REMOTE_URL、/health（唯讀）",
                    description="現況：Pod（id、雲別、狀態、每小時成本）、兩個環境的 RERANK_REMOTE_URL、/health。唯讀。")
+    idle = sub.add_parser(
+        "idle-check", parents=[common],
+        help="閒置自動關（給 timer 跑）：Pod 在跑而閒置達門檻就清空指向它的環境並停 Pod",
+        description="閒置自動關（給 timer 跑，不問任何問題）：Pod 在跑而連續 --idle-minutes 分鐘沒有真實問答的 "
+                    "rerank 請求，就清空指向它的環境（正式環境重啟 web；測試環境只改 .env）、停 Pod、送 Slack 通知。"
+                    "連不上正式環境時什麼都不改，只通知。")
+    idle.add_argument("--idle-minutes", type=float, default=None, metavar="MIN",
+                      help=f"閒置多久就關（預設讀環境變數 {IDLE_MINUTES_ENV}，沒有就 30）")
+    idle.add_argument("--notify-interval-minutes", type=float, default=60.0, metavar="MIN",
+                      help="「閒置但無法自動關」的通知最短間隔（預設 60）")
+    idle.add_argument("--readyz-timeout", type=float, default=300.0, metavar="SEC",
+                      help="正式環境重啟後等 /readyz 的上限秒數（預設 300）")
     return p
 
 
 def main(argv: list[str] | None = None, *, http: rr.Http = rr.urllib_http, run: rr.Run = rr.subprocess_run,
          run_tty: RunTty = tty_run, sleep: Callable[[float], None] = time.sleep,
-         clock: Callable[[], float] = time.monotonic, out=None, err=None) -> int:
+         clock: Callable[[], float] = time.monotonic, now: Callable[[], float] = time.time,
+         environ: dict[str, str] | None = None, out=None, err=None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    environ = os.environ if environ is None else environ
+    if args.command == "idle-check":
+        if args.idle_minutes is None:
+            raw = environ.get(IDLE_MINUTES_ENV, "").strip() or "30"
+            try:
+                args.idle_minutes = float(raw)
+            except ValueError:
+                parser.error(f"{IDLE_MINUTES_ENV} 不是數字")
+        if not args.idle_minutes > 0 or not args.notify_interval_minutes >= 0:
+            parser.error("--idle-minutes 要大於 0、--notify-interval-minutes 不得為負")
     if getattr(args, "pod_id", None) is not None and not rr.valid_pod_id(args.pod_id):
         parser.error("--pod-id 不是合法的 Pod id")
     if getattr(args, "create_attempts", 1) < 1:
@@ -483,6 +727,16 @@ def main(argv: list[str] | None = None, *, http: rr.Http = rr.urllib_http, run: 
             console.warn(str(e))
             api = None
         return 0 if report_state(ctx, api) else 1
+
+    if args.command == "idle-check":
+        webhook = environ.get(WEBHOOK_ENV, "").strip()
+        try:
+            api, _tei = load_keys(ctx, need_tei=False)
+            console.secrets = (*console.secrets, webhook)
+            return cmd_idle_check(ctx, api, now(), webhook)
+        except rr.RecreateError as e:
+            console.warn(f"失敗：{e}")
+            return 1
 
     if "ec2" in args.targets and not args.yes:
         print_plan(ctx)
