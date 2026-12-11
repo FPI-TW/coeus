@@ -1,0 +1,13 @@
+[Unit]
+Description=每 5 分鐘檢查遠端 rerank 的 Pod 是否閒置（閒置達門檻就自動關）
+
+[Timer]
+# 每 5 分鐘（:02、:07、:12…）的 :45。**用牆上時鐘（OnCalendar）固定相位**：rerank 探針在偶數分鐘的 :00、
+# 事件處理在奇數分鐘的 :30，這裡永遠落在 :45，不與任何一支同秒觸發，也與 timer 何時啟用無關
+# （tests/test_rerank_pod.py 守這個相位）。
+OnCalendar=*-*-* *:02/5:45
+# **刻意不設 Persistent=true**：補跑一輪舊的檢查沒有意義——閒置是從讀數算的，下一輪自然接上。
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
