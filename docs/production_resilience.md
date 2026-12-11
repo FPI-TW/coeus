@@ -2071,7 +2071,8 @@ sudo systemctl disable --now report-mark-beacon.timer
 <!-- export-omit:begin -->
 廷豐兩台主機的遠端 rerank 平常是關的（`RERANK_REMOTE_URL` 空），探針每輪回 `3`、不告警；只有展示期間開著
 （`scripts/rerank_pod.py on`，兩台共用一台 Pod）時探針才真的在看。展示後 `scripts/rerank_pod.py off` 把兩台的網址清空再停 Pod，
-所以關的過程不會觸發告警。
+所以關的過程不會觸發告警。忘了關時，辦公室主機的 `report-mark-rerank-idle` 在 Pod 閒置 30 分鐘後自動關
+（見本節最後的「遠端 rerank 閒置自動關」）。
 <!-- export-omit:end -->
 
 ### 檢查什麼
@@ -2184,6 +2185,64 @@ systemctl list-timers 'report-mark-rerank-*' --no-pager   # NEXT：探針在偶�
 ```bash
 sudo systemctl disable --now report-mark-rerank-incident.timer report-mark-rerank-health.timer
 ```
+
+<!-- export-omit:begin -->
+### 遠端 rerank 閒置自動關（report-mark-rerank-idle）
+
+Pod 開著就計費（Secure RTX 4090 約每小時 0.89 美元），展示後忘了 `off` 會一直燒。`report-mark-rerank-idle.timer`
+每 5 分鐘（:02、:07…的 :45，牆上時鐘；不與探針的偶數分鐘 :00、事件處理的奇數分鐘 :30 同秒）跑
+`scripts/rerank_pod.py idle-check`。只裝在辦公室主機：RunPod 的帳號金鑰只在這一台，正式環境經 `ssh report-research-staging` 處理。
+
+每一輪：
+
+1. 帳號裡沒有在跑的 `coeus-rerank-tei` → 什麼都不做（不連正式環境、不讀 `/metrics`）。
+2. 讀 Pod 的 `/metrics`，與上一輪的讀數比：`te_predict_count`（每段文字加 1）的增量大於 `te_request_count`
+   （每個請求加 1）的增量＝有真實問答，重新計時。探針的 `/rerank` 只帶一段文字，兩者各加 1，不算使用。
+3. 連續閒置未滿門檻（預設 30 分鐘；`/etc/default/report-mark-sync` 的 `RERANK_IDLE_MINUTES`）→ 記下讀數，不動。
+4. 達門檻 → 只處理 `RERANK_REMOTE_URL` 指向這台 Pod 的環境：正式環境經 ssh 清空並重啟 web（與 `off` 相同）；
+   測試環境只清 `.env`、不重啟（要 sudo）。然後停 Pod、送通知。
+
+通知走 `/etc/report-mark/alert.env` 的 `REPORT_MARK_ALERT_WEBHOOK`（與 P5 同一個），component 是 `rerank_idle`：
+
+```
+[report-mark][INFO] CLOSED rerank_idle: 遠端 rerank 的 Pod <id> 已閒置 30 分鐘，已自動關閉（Pod 已停止；已清空：正式環境、測試環境）。測試環境只改了 .env、web 還沒重啟（問答已退回本機 CPU），請在辦公室主機執行：sudo systemctl restart report-mark-web.service
+[report-mark][WARNING] BLOCKED rerank_idle: 遠端 rerank 的 Pod <id> 已閒置 30 分鐘但無法自動關：連不上正式環境（多半是 AWS SSO 過期），什麼都沒有改。Pod 還在跑、持續計費。處置：在辦公室主機 aws sso login 後跑 scripts/rerank_pod.py off --yes
+```
+
+| 通知 | 何時 | 要做的事 |
+|---|---|---|
+| `CLOSED` | 自動關完成，一次 | 文字裡有重啟指令時，在辦公室主機重啟測試環境的 web（重啟前問答走本機 CPU、候選數 16，探針回 `3`、不告警） |
+| `BLOCKED`、`reason=ec2_unreachable` | 達門檻但 ssh 連不上正式環境。什麼都沒改、Pod 沒停（先停 Pod 的話正式環境會指著一台停掉的 Pod、持續告警）。每 60 分鐘最多一則 | `aws sso login`；下一輪會自己關，或手動 `uv run python scripts/rerank_pod.py off --yes` |
+| `BLOCKED`、`reason=ec2_apply_failed` | 正式環境的 `.env` 替換、web 重啟或 `/readyz` 沒有完成，Pod 沒停 | 先確認正式環境的 web（`.env` 可能已清空而 web 還沒重啟），再 `off --yes` |
+| `BLOCKED`、`reason=pod_stop_failed` | 環境已清空但 RunPod 拒絕停止，Pod 還在計費 | `off --yes` 再試，或到 RunPod 主控台停 |
+| `BLOCKED`、`reason=test_env_unreadable`／`test_env_write_failed` | 測試環境的 `.env` 讀不到或改不了，Pod 沒停 | 看 journal 的原因，修好後 `off --yes` |
+
+ssh 與 RunPod 回的原文只進 journal，不進通知：
+
+```bash
+journalctl -u report-mark-rerank-idle -n 20 --no-pager
+```
+
+沒有通知的幾種「不動」：`/metrics` 沒有回應（Pod 還在開機，本輪不判定）；有請求數而讀不出 `te_predict_count`
+（TEI 的指標改名，退出碼 1）；帳號裡有多台在跑的 `coeus-rerank-tei`（退出碼 1，到 RunPod 主控台刪掉多的）。
+狀態檔是 `data/rerank_idle_state.json`（上次讀數、閒置起點、上次通知時間），刪掉就重新計時。
+
+安裝（辦公室主機，部署目錄 repo 根；人工，需 sudo）。前提：`~/.config/report-mark/runpod-api.key` 在、
+`/etc/report-mark/alert.env` 有 webhook、`/etc/default/report-mark-sync` 的 `SYNC_PATH_EXTRA` 含 `aws` CLI 的目錄
+（ssh 的 ProxyCommand 會呼叫它）：
+
+```bash
+sudo install -m 0644 deploy/systemd/report-mark-rerank-idle.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now report-mark-rerank-idle.timer
+# 手動跑一輪：Pod 沒開時是「沒有在跑的 coeus-rerank-tei，什麼都不做。」
+sudo systemctl start report-mark-rerank-idle.service; journalctl -u report-mark-rerank-idle -n 5 --no-pager
+systemctl list-timers 'report-mark-rerank-*' --no-pager   # NEXT：每 5 分鐘的 :45
+```
+
+改門檻：在 `/etc/default/report-mark-sync` 加 `RERANK_IDLE_MINUTES=<分鐘>`，下一輪生效（不必重啟 timer）。
+停用：`sudo systemctl disable --now report-mark-rerank-idle.timer`（展示要開很久、中間沒人問時先停用，結束後再啟用）。
+<!-- export-omit:end -->
 
 ## 功能開關與啟用矩陣
 

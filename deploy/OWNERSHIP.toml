@@ -202,6 +202,8 @@ files = [
   "deploy/systemd/report-mark-r2-reconcile.timer",
   "deploy/systemd/report-mark-rerank-health.service",
   "deploy/systemd/report-mark-rerank-health.timer",
+  "deploy/systemd/report-mark-rerank-idle.service",
+  "deploy/systemd/report-mark-rerank-idle.timer",
   "deploy/systemd/report-mark-rerank-incident.service",
   "deploy/systemd/report-mark-rerank-incident.timer",
   "deploy/systemd/report-mark-replay-deletions.service",
