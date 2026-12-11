@@ -4,8 +4,9 @@
 美銀 Institute，以及摩通／大通／瑞銀／花旗的「頁上若有 PDF 再收」通用收割。
 
 這**不是**賣方研究入口（需登入的 Marquee、MS Research 等）的替代品；那些內容本腳本
-拿不到。落地後可把輸出目錄接到 folder 連接器（``[connectors.sources.*.path]``），
-側檔已寫 ``title``／``report_date``／``source``。
+拿不到。落地目錄指向 NAS 的研報匯入資料夾（``--out`` 或環境變數 ``PUBLIC_RESEARCH_OUT``），
+之後由既有的 NAS 同步照常入庫；檔名帶機構代碼與日期，入庫會認得。下載紀錄與來源健康度
+在 ``--state-dir``（預設 ``data/public_research/``），不寫進 NAS。
 
 瑞銀等被邊緣擋（403）的來源加 ``--browser``，用本機 CloakBrowser 開頁並點下載：
 
@@ -24,8 +25,12 @@
     # 只探清單（不寫檔）
     uv run python scripts/download_public_research.py --dry-run --source dir --limit 5
 
-    # 下載到 data/public_research/（預設）
-    uv run python scripts/download_public_research.py --source goldman_sachs,dir --limit 10
+    # 下載到 NAS 匯入資料夾
+    uv run python scripts/download_public_research.py --out /mnt/nas-research/外資公開研究 \\
+        --source goldman_sachs,dir --limit 10
+
+    # 增量收錄（給 cron／systemd timer 用；從各來源上次成功日往前 3 天找起，只下載新的）
+    uv run python scripts/download_public_research.py --incremental --source dir,bofa_institute
 
     # 補 2026-08-06（含）之後：有日期窗時發現不先截斷，篩完再下
     uv run python scripts/download_public_research.py \\
@@ -45,14 +50,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts._public_research import (  # noqa: E402
+    DEFAULT_STATE_DIR,
     SOURCES,
     RunOptions,
+    default_out_dir,
     list_sources,
     run_download,
+    run_incremental,
 )
-
-ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_OUT = ROOT / "data" / "public_research"
 
 
 def _parse_sources(raw: str | None, *, all_sources: bool) -> list[str]:
@@ -81,7 +86,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--list-sources", action="store_true", help="列出可選來源後結束")
     p.add_argument("--source", help="來源 id，逗號分隔（見 --list-sources）")
     p.add_argument("--all", action="store_true", help="跑全部來源")
-    p.add_argument("--out", type=Path, default=DEFAULT_OUT, help=f"落地目錄（預設 {DEFAULT_OUT}）")
+    p.add_argument(
+        "--out", type=Path, default=None,
+        help="落地目錄（NAS 匯入資料夾；預設讀 PUBLIC_RESEARCH_OUT，沒設則落在狀態目錄的 landing/）",
+    )
+    p.add_argument(
+        "--state-dir", type=Path, default=DEFAULT_STATE_DIR,
+        help=f"下載紀錄與健康度（預設 {DEFAULT_STATE_DIR}）",
+    )
+    p.add_argument("--incremental", action="store_true", help="增量收錄：只下載各來源上次成功之後的新文章")
+    p.add_argument("--lookback-days", type=int, default=14, help="增量收錄第一次執行回看天數（預設 14）")
     p.add_argument("--limit", type=int, default=None, help="每個來源最多下載幾篇（發現階段截斷）")
     p.add_argument("--delay", type=float, default=1.0, help="請求間隔秒數（預設 1）")
     p.add_argument("--dry-run", action="store_true", help="只列將下載的 URL，不寫檔")
@@ -93,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--force",
         action="store_true",
-        help="忽略狀態檔，已成功的也重抓（仍會寫新雜湊檔名若內容變了）",
+        help="忽略下載紀錄，已成功的也重抓",
     )
     p.add_argument(
         "--browser",
@@ -126,10 +140,25 @@ def main(argv: list[str] | None = None) -> int:
         print(exc, file=sys.stderr)
         return 2
 
+    out_dir = args.out or default_out_dir()
+    if args.incremental:
+        if args.browser or args.dry_run or args.since or args.until or args.force:
+            print("--incremental 不可搭配 --browser／--dry-run／--since／--until／--force", file=sys.stderr)
+            return 2
+        return run_incremental(
+            sources,
+            out_dir=out_dir,
+            state_dir=args.state_dir,
+            lookback_days=args.lookback_days,
+            limit_per_source=args.limit or 30,
+            delay=args.delay,
+        ).rc
+
     summary = run_download(
         RunOptions(
             sources=sources,
-            out_dir=args.out,
+            out_dir=out_dir,
+            state_dir=args.state_dir,
             limit=args.limit,
             delay=args.delay,
             dry_run=args.dry_run,

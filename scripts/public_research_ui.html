@@ -1,0 +1,719 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>外資公開研究下載</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #fbfbfa;
+    --surface: #ffffff;
+    --text: #1d1d1b;
+    --muted: #6b6a66;
+    --faint: #9a9893;
+    --line: #e6e4df;
+    --line-strong: #d4d1ca;
+    --accent: #1f5fbf;
+    --accent-text: #ffffff;
+    --accent-soft: #e9f0fb;
+    --ok: #2f8a4c;
+    --warn: #b7791f;
+    --bad: #c0392b;
+    --idle: #b4b1aa;
+    --row-hover: #f4f3f0;
+    --radius: 6px;
+    font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161615;
+      --surface: #1d1d1c;
+      --text: #ecebe8;
+      --muted: #a3a19c;
+      --faint: #74726d;
+      --line: #2c2c2a;
+      --line-strong: #3b3a37;
+      --accent: #6c9fea;
+      --accent-text: #0f1726;
+      --accent-soft: #1c2a40;
+      --ok: #5cb878;
+      --warn: #d9a441;
+      --bad: #e0675a;
+      --idle: #5d5c58;
+      --row-hover: #232322;
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-variant-numeric: tabular-nums; }
+  button, input, select { font: inherit; color: inherit; }
+  a { color: inherit; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  header {
+    display: flex; align-items: baseline; gap: 24px;
+    padding: 18px 28px 14px; border-bottom: 1px solid var(--line);
+  }
+  header h1 { margin: 0; font-size: 17px; font-weight: 600; letter-spacing: 0.01em; }
+  .dest { display: flex; align-items: baseline; gap: 8px; min-width: 0; color: var(--muted); }
+  .dest code { font-family: inherit; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dest.bad code { color: var(--bad); }
+  header .spacer { flex: 1; }
+
+  .runbar {
+    display: none; align-items: center; gap: 14px;
+    padding: 10px 28px; border-bottom: 1px solid var(--line); background: var(--accent-soft);
+  }
+  .runbar.on { display: flex; }
+  .runbar .kind { font-weight: 600; white-space: nowrap; }
+  .runbar .last { flex: 1; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .spinner {
+    width: 12px; height: 12px; border-radius: 50%;
+    border: 2px solid var(--accent); border-right-color: transparent;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .spinner { animation: spin 0.9s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+  }
+
+  .layout { display: grid; grid-template-columns: 300px minmax(0, 1fr); min-height: calc(100vh - 56px); }
+  aside { border-right: 1px solid var(--line); padding: 20px 20px 28px; display: flex; flex-direction: column; gap: 22px; }
+  main { padding: 0 28px 40px; min-width: 0; }
+
+  h2 { margin: 0; font-size: 13px; font-weight: 600; }
+  .section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  .links { display: flex; gap: 12px; }
+  .link { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font-size: 13px; }
+  .link:disabled { color: var(--faint); cursor: default; }
+
+  .sources { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+  .sources li { border-bottom: 1px solid var(--line); }
+  .sources label {
+    display: grid; grid-template-columns: 18px 1fr auto; column-gap: 10px; align-items: baseline;
+    padding: 9px 2px; cursor: pointer;
+  }
+  .sources label:hover { background: var(--row-hover); }
+  .sources .name { font-weight: 500; }
+  .sources .sub { grid-column: 2 / 4; color: var(--faint); font-size: 12px; }
+  .health { display: inline-flex; align-items: baseline; gap: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--idle); display: inline-block; transform: translateY(-1px); }
+  .dot.ok { background: var(--ok); }
+  .dot.warn { background: var(--warn); }
+  .dot.broken { background: var(--bad); }
+  input[type=checkbox] { accent-color: var(--accent); margin: 0; width: 14px; height: 14px; }
+
+  .field { display: grid; gap: 4px; }
+  .field > span { font-size: 12px; color: var(--muted); }
+  .row2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+  input[type=date], input[type=number], input[type=time] {
+    width: 100%; min-width: 0; padding: 6px 8px; border: 1px solid var(--line-strong); border-radius: var(--radius);
+    background: var(--surface);
+  }
+  input:focus-visible, button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  details summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+  details[open] summary { margin-bottom: 8px; }
+  .checks { display: grid; gap: 6px; }
+  .check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+  .check.disabled { color: var(--faint); cursor: default; }
+
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    padding: 7px 14px; border-radius: var(--radius); border: 1px solid var(--line-strong);
+    background: var(--surface); cursor: pointer; white-space: nowrap;
+  }
+  .btn:hover:not(:disabled) { background: var(--row-hover); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 500; }
+  .btn.primary:hover:not(:disabled) { filter: brightness(1.06); background: var(--accent); }
+  .btn:disabled { opacity: 0.45; cursor: default; }
+  .btn.block { width: 100%; }
+
+  nav.tabs { display: flex; gap: 22px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--bg); z-index: 1; }
+  nav.tabs button {
+    background: none; border: 0; padding: 14px 0 11px; cursor: pointer; color: var(--muted);
+    border-bottom: 2px solid transparent; margin-bottom: -1px;
+  }
+  nav.tabs button[aria-selected=true] { color: var(--text); border-bottom-color: var(--text); font-weight: 500; }
+  nav.tabs .count { color: var(--faint); margin-left: 4px; }
+
+  .toolbar { display: flex; align-items: center; gap: 16px; padding: 14px 0; flex-wrap: wrap; }
+  .toolbar .grow { flex: 1; }
+  .seg { display: inline-flex; border: 1px solid var(--line-strong); border-radius: var(--radius); overflow: hidden; }
+  .seg button { background: var(--surface); border: 0; padding: 5px 12px; cursor: pointer; color: var(--muted); }
+  .seg button + button { border-left: 1px solid var(--line-strong); }
+  .seg button[aria-pressed=true] { background: var(--row-hover); color: var(--text); font-weight: 500; }
+  .stat { color: var(--muted); }
+  .stat b { color: var(--text); font-weight: 600; }
+
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-weight: 500; font-size: 12px; color: var(--muted); padding: 8px 10px; border-bottom: 1px solid var(--line-strong); white-space: nowrap; }
+  td { padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: baseline; }
+  tbody tr:hover { background: var(--row-hover); }
+  tr.muted td { color: var(--faint); }
+  td.c, th.c { width: 34px; padding-right: 0; }
+  td.date { white-space: nowrap; width: 104px; }
+  td.src { white-space: nowrap; width: 120px; color: var(--muted); }
+  td.title { word-break: break-word; }
+  td.state { white-space: nowrap; width: 96px; }
+  td.size { white-space: nowrap; text-align: right; width: 90px; color: var(--muted); }
+  td.path { color: var(--muted); font-size: 12px; word-break: break-all; }
+  .approx { color: var(--faint); }
+  .tag { font-size: 12px; }
+  .tag.new { color: var(--accent); }
+  .tag.done { color: var(--faint); }
+  .tag.failed { color: var(--bad); }
+
+  .empty { padding: 56px 0; text-align: center; color: var(--faint); }
+
+  .form { display: grid; gap: 18px; max-width: 560px; padding: 20px 0; }
+  .switch { display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 500; }
+  .grid-sources { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 14px; }
+  .kv { display: grid; grid-template-columns: 96px 1fr; gap: 8px 14px; padding: 18px 0; border-top: 1px solid var(--line); max-width: 560px; }
+  .kv dt { color: var(--muted); }
+  .kv dd { margin: 0; }
+  .actions { display: flex; gap: 10px; }
+
+  .health-table td.err { color: var(--muted); font-size: 12px; word-break: break-word; }
+
+  pre.log {
+    margin: 14px 0 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--radius);
+    background: var(--surface); max-height: 62vh; overflow: auto; white-space: pre-wrap; word-break: break-word;
+    font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: 12px; line-height: 1.55;
+  }
+
+  .toast {
+    position: fixed; right: 24px; bottom: 24px; max-width: 420px; padding: 10px 14px;
+    background: var(--text); color: var(--bg); border-radius: var(--radius);
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18); display: none;
+  }
+  .toast.on { display: block; }
+
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: 1fr; }
+    aside { border-right: 0; border-bottom: 1px solid var(--line); }
+    .grid-sources { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>外資公開研究下載</h1>
+  <div class="dest" id="dest"><span>落地</span><code id="destPath">…</code></div>
+  <div class="spacer"></div>
+</header>
+
+<div class="runbar" id="runbar">
+  <span class="spinner" aria-hidden="true"></span>
+  <span class="kind" id="runKind"></span>
+  <span class="last" id="runLast"></span>
+  <button class="btn" id="btnCancel" type="button">取消</button>
+</div>
+
+<div class="layout">
+  <aside>
+    <section>
+      <div class="section-head">
+        <h2>來源</h2>
+        <div class="links">
+          <button class="link" type="button" id="btnAll">全選</button>
+          <button class="link" type="button" id="btnNone">清除</button>
+        </div>
+      </div>
+      <ul class="sources" id="sourceList"></ul>
+    </section>
+
+    <section class="field">
+      <span>報告日期</span>
+      <div class="row2">
+        <input type="date" id="since" aria-label="起日">
+        <input type="date" id="until" aria-label="迄日">
+      </div>
+    </section>
+
+    <label class="field">
+      <span>每個來源最多</span>
+      <input type="number" id="limit" min="1" max="800" placeholder="不限">
+    </label>
+
+    <details>
+      <summary>進階</summary>
+      <div class="checks">
+        <label class="check"><input type="checkbox" id="enrich">補抓大和總研標題</label>
+        <label class="check"><input type="checkbox" id="force">重新下載已下載過的</label>
+        <label class="check" id="browserRow"><input type="checkbox" id="browser">瀏覽器模式</label>
+        <label class="check" id="headedRow"><input type="checkbox" id="headed">顯示瀏覽器視窗</label>
+      </div>
+    </details>
+
+    <button class="btn primary block" type="button" id="btnDiscover">搜尋</button>
+  </aside>
+
+  <main>
+    <nav class="tabs" role="tablist">
+      <button type="button" role="tab" data-tab="preview" aria-selected="true">預覽<span class="count" id="cntPreview"></span></button>
+      <button type="button" role="tab" data-tab="schedule" aria-selected="false">排程</button>
+      <button type="button" role="tab" data-tab="health" aria-selected="false">來源健康度</button>
+      <button type="button" role="tab" data-tab="files" aria-selected="false">已下載</button>
+      <button type="button" role="tab" data-tab="log" aria-selected="false">紀錄</button>
+    </nav>
+
+    <section data-panel="preview">
+      <div class="toolbar">
+        <div class="seg" id="filterSeg">
+          <button type="button" data-filter="all" aria-pressed="false">全部</button>
+          <button type="button" data-filter="new" aria-pressed="true">未下載</button>
+          <button type="button" data-filter="done" aria-pressed="false">已下載</button>
+          <button type="button" data-filter="failed" aria-pressed="false">失敗過</button>
+        </div>
+        <span class="stat" id="previewStat"></span>
+        <span class="grow"></span>
+        <button class="btn primary" type="button" id="btnDownload" disabled>下載</button>
+      </div>
+      <table id="previewTable">
+        <thead>
+          <tr>
+            <th class="c"><input type="checkbox" id="checkAll" aria-label="全選"></th>
+            <th>日期</th>
+            <th>來源</th>
+            <th>標題</th>
+            <th>狀態</th>
+          </tr>
+        </thead>
+        <tbody id="previewBody"></tbody>
+      </table>
+      <div class="empty" id="previewEmpty">尚未搜尋</div>
+    </section>
+
+    <section data-panel="schedule" hidden>
+      <form class="form" id="scheduleForm">
+        <label class="switch"><input type="checkbox" id="schEnabled">每天自動收錄新文章</label>
+        <div class="row2">
+          <label class="field"><span>時間</span><input type="time" id="schTime" required></label>
+          <span></span>
+        </div>
+        <div class="field">
+          <span>來源</span>
+          <div class="grid-sources" id="schSources"></div>
+        </div>
+        <div class="row2">
+          <label class="field"><span>首次回看天數</span><input type="number" id="schLookback" min="1" max="365" required></label>
+          <label class="field"><span>每個來源每次最多</span><input type="number" id="schLimit" min="1" max="500" required></label>
+        </div>
+        <div class="actions">
+          <button class="btn primary" type="submit">儲存</button>
+          <button class="btn" type="button" id="btnRunNow">立即執行一次</button>
+        </div>
+      </form>
+      <dl class="kv">
+        <dt>下次執行</dt><dd id="schNext">—</dd>
+        <dt>上次執行</dt><dd id="schLast">—</dd>
+        <dt>上次結果</dt><dd id="schResult">—</dd>
+      </dl>
+    </section>
+
+    <section data-panel="health" hidden>
+      <table class="health-table">
+        <thead>
+          <tr><th>來源</th><th>狀態</th><th>上次成功</th><th>連續失敗</th><th>上次找到</th><th>累計下載</th><th>最近錯誤</th></tr>
+        </thead>
+        <tbody id="healthBody"></tbody>
+      </table>
+    </section>
+
+    <section data-panel="files" hidden>
+      <div class="toolbar">
+        <span class="stat" id="filesStat"></span>
+        <span class="grow"></span>
+        <button class="btn" type="button" id="btnRefreshFiles">重新整理</button>
+      </div>
+      <table id="filesTable">
+        <thead><tr><th>下載時間</th><th>來源</th><th>標題</th><th>檔名</th><th class="size">大小</th></tr></thead>
+        <tbody id="filesBody"></tbody>
+      </table>
+      <div class="empty" id="filesEmpty" hidden>還沒有下載任何檔案</div>
+    </section>
+
+    <section data-panel="log" hidden>
+      <pre class="log" id="log"></pre>
+    </section>
+  </main>
+</div>
+
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const STATUS_TEXT = { ok: "正常", warn: "異常", broken: "失效", never: "未執行" };
+  const ITEM_TEXT = { new: "未下載", done: "已下載", failed: "失敗過" };
+  const KIND_TEXT = { discover: "搜尋中", download: "下載中", incremental: "增量收錄中", scheduled: "排程收錄中" };
+
+  let meta = null;
+  let status = null;
+  let items = [];
+  let filter = "new";
+  const picked = new Set();
+  let lastLogLine = "";
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      headers: opts.body ? { "Content-Type": "application/json" } : {},
+      ...opts,
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "請求失敗");
+    return data;
+  }
+
+  let toastTimer = null;
+  function toast(text) {
+    const el = $("toast");
+    el.textContent = text;
+    el.classList.add("on");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove("on"), 4200);
+  }
+
+  const nameOf = (sid) => (meta?.sources.find((s) => s.id === sid)?.name) || sid;
+
+  function fmtTime(iso) {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+  function fmtSize(n) {
+    if (n == null) return "";
+    if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
+    return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  }
+  function el(tag, attrs = {}, ...children) {
+    const node = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v == null || v === false) continue;
+      if (k === "class") node.className = v;
+      else if (k === "text") node.textContent = v;
+      else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+      else node.setAttribute(k, v === true ? "" : v);
+    }
+    for (const c of children) if (c != null) node.append(c);
+    return node;
+  }
+
+  // ----- 來源清單 -----
+  function selectedSources() {
+    return [...document.querySelectorAll("#sourceList input:checked")].map((i) => i.value);
+  }
+  function renderSources() {
+    const list = $("sourceList");
+    const keep = new Set(selectedSources());
+    const first = list.children.length === 0;
+    list.replaceChildren();
+    for (const s of meta.sources) {
+      const h = status?.health?.[s.id] || { status: "never" };
+      const sub = h.last_success_at ? `上次成功 ${fmtTime(h.last_success_at)}` : null;
+      const input = el("input", { type: "checkbox", value: s.id });
+      input.checked = first ? false : keep.has(s.id);
+      list.append(el("li", {}, el("label", {},
+        input,
+        el("span", { class: "name", text: s.name }),
+        el("span", { class: "health" }, el("span", { class: `dot ${h.status}` }), STATUS_TEXT[h.status]),
+        sub ? el("span", { class: "sub", text: sub }) : null,
+      )));
+    }
+  }
+
+  // ----- 預覽 -----
+  function visibleItems() {
+    return filter === "all" ? items : items.filter((it) => it.status === filter);
+  }
+  function selectable(it) {
+    return it.status !== "done" || $("force").checked;
+  }
+  function renderPreview() {
+    const body = $("previewBody");
+    body.replaceChildren();
+    const rows = visibleItems();
+    for (const it of rows) {
+      const box = el("input", { type: "checkbox", "aria-label": "選取" });
+      box.checked = picked.has(it.id);
+      box.disabled = !selectable(it);
+      box.addEventListener("change", () => {
+        box.checked ? picked.add(it.id) : picked.delete(it.id);
+        updatePreviewBar();
+      });
+      const date = it.report_date
+        ? (it.date_approx ? el("span", { class: "approx", text: `約 ${it.report_date.slice(0, 7)}` }) : it.report_date)
+        : el("span", { class: "approx", text: "無日期" });
+      const title = el("a", { href: it.url, target: "_blank", rel: "noopener noreferrer", text: it.title || it.url });
+      const state = el("span", { class: `tag ${it.status}`, text: ITEM_TEXT[it.status], title: it.error || it.path || null });
+      body.append(el("tr", { class: it.status === "done" ? "muted" : null },
+        el("td", { class: "c" }, box),
+        el("td", { class: "date" }, date),
+        el("td", { class: "src", text: nameOf(it.source) }),
+        el("td", { class: "title" }, title),
+        el("td", { class: "state" }, state),
+      ));
+    }
+    const empty = $("previewEmpty");
+    empty.hidden = rows.length > 0;
+    $("previewTable").hidden = rows.length === 0;
+    empty.textContent = items.length === 0 ? (previewSearched ? "沒有找到文章" : "尚未搜尋") : "這個分類沒有文章";
+    updatePreviewBar();
+  }
+  let previewSearched = false;
+  function updatePreviewBar() {
+    const counts = { new: 0, done: 0, failed: 0 };
+    for (const it of items) counts[it.status] += 1;
+    $("previewStat").replaceChildren(
+      ...(items.length
+        ? [el("b", { text: String(items.length) }), " 篇　未下載 ", el("b", { text: String(counts.new) }), "　已下載 ", el("b", { text: String(counts.done) })]
+        : []),
+    );
+    $("cntPreview").textContent = items.length ? String(items.length) : "";
+    const btn = $("btnDownload");
+    btn.textContent = picked.size ? `下載 ${picked.size} 篇` : "下載";
+    btn.disabled = picked.size === 0 || !!status?.job?.running || !!meta?.out_dir_problem;
+    const vis = visibleItems().filter(selectable);
+    const all = $("checkAll");
+    all.checked = vis.length > 0 && vis.every((it) => picked.has(it.id));
+    all.indeterminate = !all.checked && vis.some((it) => picked.has(it.id));
+  }
+  async function loadPreview({ autoPick } = {}) {
+    const data = await api("/api/preview");
+    items = data.items;
+    previewSearched = !!data.meta;
+    const ids = new Set(items.map((it) => it.id));
+    for (const id of [...picked]) if (!ids.has(id)) picked.delete(id);
+    if (autoPick) {
+      picked.clear();
+      for (const it of items) if (it.status === "new") picked.add(it.id);
+    }
+    for (const it of items) if (it.status === "done" && !$("force").checked) picked.delete(it.id);
+    renderPreview();
+  }
+
+  // ----- 排程 -----
+  function renderScheduleSources(selected) {
+    const box = $("schSources");
+    box.replaceChildren();
+    for (const s of meta.sources) {
+      const input = el("input", { type: "checkbox", value: s.id });
+      input.checked = selected.includes(s.id);
+      box.append(el("label", { class: "check" }, input, s.name));
+    }
+  }
+  function fillSchedule(sch, { form } = { form: true }) {
+    if (form) {
+      $("schEnabled").checked = sch.enabled;
+      $("schTime").value = sch.time;
+      $("schLookback").value = sch.lookback_days;
+      $("schLimit").value = sch.limit_per_source;
+      renderScheduleSources(sch.sources);
+    }
+    $("schNext").textContent = sch.next_run ? fmtTime(sch.next_run) : "未啟用";
+    $("schLast").textContent = fmtTime(sch.last_result?.finished_at);
+    const r = sch.last_result;
+    $("schResult").textContent = r
+      ? `新落地 ${r.landed}　已有 ${r.skipped + (r.duplicates || 0)}　失敗 ${r.failed}${r.errors?.length ? `　${r.errors[0]}` : ""}`
+      : "—";
+  }
+
+  // ----- 健康度 -----
+  function renderHealth() {
+    const body = $("healthBody");
+    body.replaceChildren();
+    for (const s of meta.sources) {
+      const h = status?.health?.[s.id] || { status: "never" };
+      body.append(el("tr", {},
+        el("td", { text: s.name }),
+        el("td", {}, el("span", { class: "health" }, el("span", { class: `dot ${h.status}` }), STATUS_TEXT[h.status])),
+        el("td", { text: fmtTime(h.last_success_at) }),
+        el("td", { text: String(h.consecutive_failures ?? 0) }),
+        el("td", { text: h.last_found == null ? "—" : String(h.last_found) }),
+        el("td", { text: String(h.total_landed ?? 0) }),
+        el("td", { class: "err", text: h.last_error || "" }),
+      ));
+    }
+  }
+
+  // ----- 已下載 -----
+  async function loadFiles() {
+    const data = await api("/api/files?limit=300");
+    const body = $("filesBody");
+    body.replaceChildren();
+    for (const f of data.files) {
+      body.append(el("tr", { class: f.exists ? null : "muted", title: f.exists ? null : "檔案已不在落地目錄" },
+        el("td", { class: "date", text: fmtTime(f.at) }),
+        el("td", { class: "src", text: nameOf(f.source) }),
+        el("td", { class: "title", text: f.title || "" }),
+        el("td", { class: "path", text: f.path }),
+        el("td", { class: "size", text: fmtSize(f.bytes) }),
+      ));
+    }
+    $("filesEmpty").hidden = data.files.length > 0;
+    $("filesTable").hidden = data.files.length === 0;
+    $("filesStat").textContent = data.files.length ? `最近 ${data.files.length} 份` : "";
+  }
+
+  // ----- 狀態與執行列 -----
+  function renderStatus() {
+    const job = status.job;
+    const bar = $("runbar");
+    bar.classList.toggle("on", job.running);
+    $("runKind").textContent = KIND_TEXT[job.kind] || "執行中";
+    $("runLast").textContent = lastLogLine;
+    $("btnDiscover").disabled = job.running;
+    $("btnRunNow").disabled = job.running || !!meta?.out_dir_problem;
+    renderSources();
+    renderHealth();
+    fillSchedule(status.schedule, { form: false });
+    updatePreviewBar();
+  }
+  let handledFinish = null;
+  async function refreshStatus() {
+    const prev = status?.job;
+    status = await api("/api/status");
+    renderStatus();
+    const job = status.job;
+    const finished = prev?.running && !job.running && job.finished_at !== handledFinish;
+    if (finished) {
+      handledFinish = job.finished_at;
+      onJobFinished(job.kind, job);
+    }
+  }
+  async function onJobFinished(kind, job) {
+    if (job.error) { toast(`失敗：${job.error}`); return; }
+    const s = job.summary || {};
+    if (kind === "discover") {
+      await loadPreview({ autoPick: true });
+      showTab("preview");
+      toast(s.errors?.length ? `搜尋完成，${s.errors.length} 個來源有問題` : "搜尋完成");
+    } else {
+      await loadPreview();
+      await loadFiles();
+      const msg = `新落地 ${s.landed ?? 0} 篇${s.failed ? `，失敗 ${s.failed} 篇` : ""}${s.cancelled ? "（已取消）" : ""}`;
+      toast(msg);
+      if (kind !== "download") fillSchedule(status.schedule, { form: false });
+    }
+  }
+
+  // ----- 事件串流 -----
+  function connectEvents() {
+    const es = new EventSource("/api/events");
+    const log = $("log");
+    es.addEventListener("log", (ev) => {
+      const { line } = JSON.parse(ev.data);
+      lastLogLine = line;
+      $("runLast").textContent = line;
+      const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 8;
+      log.append(line + "\n");
+      if (atBottom) log.scrollTop = log.scrollHeight;
+    });
+    es.addEventListener("status", () => {
+      refreshStatus().catch(() => {});
+    });
+    es.addEventListener("hello", () => { log.textContent = ""; });
+  }
+
+  // ----- 分頁 -----
+  function showTab(name) {
+    for (const b of document.querySelectorAll("nav.tabs button")) b.setAttribute("aria-selected", String(b.dataset.tab === name));
+    for (const p of document.querySelectorAll("[data-panel]")) p.hidden = p.dataset.panel !== name;
+    if (name === "files") loadFiles().catch((e) => toast(e.message));
+  }
+
+  // ----- 綁定 -----
+  function bind() {
+    for (const b of document.querySelectorAll("nav.tabs button")) b.addEventListener("click", () => showTab(b.dataset.tab));
+    $("btnAll").addEventListener("click", () => document.querySelectorAll("#sourceList input").forEach((i) => { i.checked = true; }));
+    $("btnNone").addEventListener("click", () => document.querySelectorAll("#sourceList input").forEach((i) => { i.checked = false; }));
+
+    for (const b of document.querySelectorAll("#filterSeg button")) {
+      b.addEventListener("click", () => {
+        filter = b.dataset.filter;
+        for (const x of document.querySelectorAll("#filterSeg button")) x.setAttribute("aria-pressed", String(x === b));
+        renderPreview();
+      });
+    }
+    $("checkAll").addEventListener("change", (ev) => {
+      for (const it of visibleItems().filter(selectable)) ev.target.checked ? picked.add(it.id) : picked.delete(it.id);
+      renderPreview();
+    });
+    $("force").addEventListener("change", () => loadPreview().catch(() => {}));
+    $("headed").addEventListener("change", () => { if ($("headed").checked) $("browser").checked = true; });
+    $("browser").addEventListener("change", () => { if (!$("browser").checked) $("headed").checked = false; });
+
+    $("btnDiscover").addEventListener("click", async () => {
+      const sources = selectedSources();
+      if (!sources.length) { toast("請先勾選來源"); return; }
+      const limit = $("limit").value ? Number($("limit").value) : null;
+      try {
+        await api("/api/discover", { method: "POST", body: {
+          sources, limit,
+          since: $("since").value || null, until: $("until").value || null,
+          enrich_titles: $("enrich").checked, browser: $("browser").checked, headed: $("headed").checked,
+        } });
+        $("log").textContent = "";
+        await refreshStatus();
+      } catch (e) { toast(e.message); }
+    });
+
+    $("btnDownload").addEventListener("click", async () => {
+      try {
+        await api("/api/download", { method: "POST", body: { ids: [...picked], force: $("force").checked } });
+        await refreshStatus();
+      } catch (e) { toast(e.message); }
+    });
+
+    $("btnCancel").addEventListener("click", () => api("/api/cancel", { method: "POST" }).catch((e) => toast(e.message)));
+
+    $("scheduleForm").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const sources = [...document.querySelectorAll("#schSources input:checked")].map((i) => i.value);
+      try {
+        const sch = await api("/api/schedule", { method: "PUT", body: {
+          enabled: $("schEnabled").checked, time: $("schTime").value, sources,
+          lookback_days: Number($("schLookback").value), limit_per_source: Number($("schLimit").value),
+        } });
+        fillSchedule(sch);
+        toast("排程已儲存");
+      } catch (e) { toast(e.message); }
+    });
+    $("btnRunNow").addEventListener("click", async () => {
+      try {
+        await api("/api/schedule/run", { method: "POST" });
+        await refreshStatus();
+      } catch (e) { toast(e.message); }
+    });
+    $("btnRefreshFiles").addEventListener("click", () => loadFiles().catch((e) => toast(e.message)));
+  }
+
+  async function init() {
+    meta = await api("/api/meta");
+    $("destPath").textContent = meta.out_dir;
+    $("destPath").title = meta.out_dir_problem || meta.out_dir;
+    $("dest").classList.toggle("bad", !!meta.out_dir_problem);
+    if (!meta.cloakbrowser) {
+      for (const id of ["browser", "headed"]) $(id).disabled = true;
+      for (const id of ["browserRow", "headedRow"]) $(id).classList.add("disabled");
+    }
+    bind();
+    status = await api("/api/status");
+    renderStatus();
+    fillSchedule(status.schedule);
+    await loadPreview();
+    connectEvents();
+    if (meta.out_dir_problem) toast(meta.out_dir_problem);
+  }
+
+  init().catch((e) => toast(e.message));
+})();
+</script>
+</body>
+</html>

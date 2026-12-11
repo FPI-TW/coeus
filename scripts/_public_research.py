@@ -1,4 +1,4 @@
-"""外資公開研報下載：來源 adapter、HTTP、狀態檔與側檔。
+"""外資公開研報下載：來源 adapter、HTTP、下載與命名。
 
 只收各機構官網上**公開可下載的 PDF**（thought leadership／總研公開報告／新聞稿附檔等）。
 客戶入口（Marquee、MS Research Portal 等）的賣方研報不在範圍內，也無法用本模組取得。
@@ -20,22 +20,31 @@
 `--browser` 會載入本機 CloakBrowser（`pip install 'cloakbrowser<0.7'`，binary 在
 `~/.cloakbrowser/`）。瑞銀的 PDF 直連仍 403，必須在文章頁 `click`＋`expect_download`。
 
-入庫：落地目錄可當 folder 連接器的 `path`，側檔欄位與 `app.services.connectors.sidecar` 相容。
+入庫：落地目錄指向 NAS 的研報匯入資料夾，交給既有的 NAS 同步（`scripts/sync_new_reports.sh`）照常入庫。
+那條路只看 PDF 本身與檔名，所以檔名照 `app.services.filename.parse_filename` 認得的格式命名
+（`<標題>-<機構代碼><YYYYMMDD>.pdf`，見 `nas_filename`），不寫側檔。下載紀錄、來源健康度、
+排程設定放在本機狀態目錄（`_public_research_state`），不放進 NAS。
 """
 
 from __future__ import annotations
 
 import hashlib
-import json
+import os
 import re
 import time
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Callable
 from urllib.parse import urljoin, urlparse
 
 import httpx
+
+from scripts._public_research_state import StateStore, incremental_since
+
+ROOT = Path(__file__).resolve().parents[1]
+# 本機狀態目錄（下載紀錄、健康度、排程）；已在 .gitignore。
+DEFAULT_STATE_DIR = ROOT / "data" / "public_research"
 
 # 部分官網對非瀏覽器 UA 回 403；仍在 Sec-CH / 註解表明是研究語料抓取器。
 USER_AGENT = (
@@ -43,9 +52,8 @@ USER_AGENT = (
     "Chrome/131.0.0.0 Safari/537.36"
 )
 DEFAULT_TIMEOUT = 45.0
-STATE_NAME = ".download_state.json"
-# 側檔與連接器同一套欄位；只寫有把握的鍵。
-SIDECAR_KEYS = ("title", "report_date", "source")
+# 單份 PDF 上限：公開報告多在 20 MB 內；超過多半是抓錯東西，也避免整份讀進記憶體撐爆。
+MAX_PDF_BYTES = 150 * 1024 * 1024
 # 有 since／until 時發現階段不截斷到 limit，改用此上限避免無限掃頁。
 DISCOVER_CAP_WITH_DATE = 800
 _MONTH_SLUG = {
@@ -72,14 +80,14 @@ class Candidate:
     hint: str = ""
     # True：純 HTTP 會被邊緣擋，必須經 CloakBrowser 在文章頁點連結下載。
     needs_browser: bool = False
+    # True：report_date 只是從網址的「月份＋年份」推出的月初日。只拿來篩日期窗，
+    # 不寫進檔名（檔名日期會被入庫當成發布日）。
+    date_approx: bool = False
 
-
-@dataclass
-class FetchResult:
-    landed: int = 0
-    skipped: int = 0
-    failed: int = 0
-    errors: list[str] = field(default_factory=list)
+    @property
+    def key(self) -> str:
+        """下載紀錄的鍵。"""
+        return self.pdf_url or self.article_url
 
 
 class HttpClient:
@@ -139,11 +147,22 @@ class HttpClient:
                 return self.browser.get_text(url)
             raise
 
-    def get_bytes(self, url: str) -> tuple[bytes, str]:
-        r = self.get(url)
-        r.raise_for_status()
-        ctype = (r.headers.get("content-type") or "").split(";")[0].strip().lower()
-        return r.content, ctype
+    def get_bytes(self, url: str, *, max_bytes: int = MAX_PDF_BYTES) -> tuple[bytes, str]:
+        """串流下載；超過 max_bytes 立刻中止，不把整份先讀進記憶體。"""
+        self._pace()
+        self._last = time.monotonic()
+        with self.client.stream("GET", url) as r:
+            r.raise_for_status()
+            ctype = (r.headers.get("content-type") or "").split(";")[0].strip().lower()
+            declared = r.headers.get("content-length")
+            if declared and declared.isdigit() and int(declared) > max_bytes:
+                raise ValueError(f"檔案過大（{int(declared)} bytes，上限 {max_bytes}）")
+            buf = bytearray()
+            for chunk in r.iter_bytes():
+                buf.extend(chunk)
+                if len(buf) > max_bytes:
+                    raise ValueError(f"檔案過大（超過上限 {max_bytes} bytes）")
+        return bytes(buf), ctype
 
     def probe_pdf(self, url: str) -> bool:
         """用 Range GET 確認真的是 PDF（許多站的 HEAD 不可靠或對 .pdf 回 HTML 軟 404）。"""
@@ -253,44 +272,65 @@ def slugify(text: str, *, max_len: int = 80) -> str:
     return (s or "report")[:max_len]
 
 
-def filename_for(c: Candidate, pdf_url: str) -> str:
-    """`YYYYMMDD_slug.pdf`；無日期時用 URL 路徑末段。檔名已含日期則不再前綴。"""
-    stem = Path(urlparse(pdf_url).path).stem or "report"
-    stem = slugify(stem, max_len=100)
-    if c.report_date:
-        day = c.report_date.replace("-", "")
-        if stem.startswith(day):
-            return f"{stem}.pdf"
-        return f"{day}_{stem}.pdf"
-    return f"{stem}.pdf"
+# Windows／SMB 檔名不允許的字元與控制字元。標題可含中日文（NAS 既有檔名就有）。
+_UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
+_NAME_WORD_SPLIT = re.compile(r"[-_\s]+")
 
 
-def write_sidecar(pdf_path: Path, c: Candidate) -> Path:
-    meta: dict[str, object] = {"source": c.source}
-    if c.title:
-        meta["title"] = c.title[:200]
-    if c.report_date and _DATE_ISO.fullmatch(c.report_date):
-        meta["report_date"] = c.report_date
-    side = pdf_path.with_suffix(".json")
-    side.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return side
+def _name_slug(text: str, *, max_len: int = 80) -> str:
+    s = _UNSAFE_NAME.sub(" ", text or "")
+    s = re.sub(r"\s+", "-", s.strip()).strip("-_. ")
+    return s[:max_len].rstrip("-_. ")
 
 
-def load_state(path: Path) -> dict[str, dict]:
-    if not path.is_file():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    return data if isinstance(data, dict) else {}
+def _parse_name(name: str):  # noqa: ANN202 — 回 app 的 FilenameMeta，延遲匯入避免 CLI 啟動就載 profile
+    from app.services.filename import parse_filename
+
+    return parse_filename(name)
 
 
-def save_state(path: Path, state: dict[str, dict]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    tmp.replace(path)
+def _name_ok(name: str, *, code: str, report_date: str | None) -> bool:
+    """入庫那條路（parse_filename）讀這個檔名，會得到預期的機構與日期、且不被當成行政檔。"""
+    meta = _parse_name(name)
+    got_date = meta.report_date.isoformat() if meta.report_date else None
+    return meta.source == code and got_date == report_date and not meta.is_admin
+
+
+def _clean_words(slug: str) -> str:
+    """拿掉會被檔名解析誤認成機構代碼、日期或行政關鍵字的字詞。"""
+    kept = []
+    for word in _NAME_WORD_SPLIT.split(slug):
+        if not word:
+            continue
+        meta = _parse_name(f"{word}.pdf")
+        if meta.source or meta.report_date or meta.is_admin or re.search(r"\d{4,}", word):
+            continue
+        kept.append(word)
+    return "-".join(kept)
+
+
+def nas_filename(c: Candidate, pdf_url: str, *, sha256: str, suffix: str = "") -> str:
+    """NAS 落地檔名：`YYYYMMDD_<代碼>_<標題>.pdf`（無確定日期時省略日期段）。
+
+    同步殼入庫只看檔名與內文，所以檔名必須讓 `parse_filename` 解出正確的機構與日期；
+    逐一嘗試標題、去掉干擾字的標題、網址檔名，最後退回雜湊。每個版本都實際丟給
+    `parse_filename` 驗證，不靠猜。只用確定的日期：近似日期（`date_approx`）不進檔名。
+    """
+    meta = SOURCES[c.source]
+    code, token = str(meta["code"]), str(meta["token"])
+    exact = c.report_date if (c.report_date and not c.date_approx and _DATE_ISO.fullmatch(c.report_date)) else None
+    prefix = f"{exact.replace('-', '')}_{token}" if exact else token
+    url_stem = Path(urlparse(pdf_url).path).stem
+    title_slug = _name_slug(c.title)
+    attempts = [title_slug, _clean_words(title_slug), _clean_words(_name_slug(url_stem)), sha256[:12]]
+    for slug in attempts:
+        if not slug:
+            continue
+        name = f"{prefix}_{slug}{suffix}.pdf"
+        if _name_ok(name, code=code, report_date=exact):
+            return name
+    # 雜湊全是十六進位，仍可能湊出日期樣的數字；最後一道保險。
+    return f"{prefix}_{sha256[:12]}{suffix}.pdf" if exact else f"{token}_x{sha256[:12]}{suffix}.pdf"
 
 
 def _abs(base: str, href: str) -> str:
@@ -329,6 +369,36 @@ def _date_from_iso_text(text: str) -> str | None:
         return None
 
 
+_PUB_KEYS = r"(?:article:published_time|datePublished|publish[_-]?date|date)"
+_META_PUBLISHED = (
+    re.compile(
+        r"""<meta[^>]+(?:property|name|itemprop)=["']""" + _PUB_KEYS + r"""["'][^>]+content=["']([^"']+)["']""",
+        re.I,
+    ),
+    re.compile(
+        r"""<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name|itemprop)=["']""" + _PUB_KEYS + r"""["']""",
+        re.I,
+    ),
+    re.compile(r'"datePublished"\s*:\s*"([^"]+)"'),
+    re.compile(r"""<time[^>]+datetime=["']([^"']+)["']""", re.I),
+)
+
+
+def _published_date_from_html(html: str) -> str | None:
+    """頁面自己宣告的發布日（meta、JSON-LD、`<time>`）。
+
+    不用「頁面上第一個 ISO 日期」：那常是頁尾著作權、相關文章或 cookie 橫幅的日期。
+    """
+    for pattern in _META_PUBLISHED:
+        m = pattern.search(html)
+        if m:
+            # 常見 2026-11-20T08:00:00Z；只取日期段（時間緊接在後，\b 不成立）。
+            found = _date_from_iso_text(m.group(1).strip()[:10])
+            if found:
+                return found
+    return None
+
+
 def _date_from_month_year_slug(text: str) -> str | None:
     """從 `november-2026`／`2026-11` 這類 URL 片段推月初日（僅作側檔近似）。"""
     m = re.search(
@@ -359,10 +429,9 @@ def _date_from_dir_path(path: str) -> str | None:
         return None
 
 
-def _is_pdf_bytes(data: bytes, ctype: str) -> bool:
-    if data[:4] == b"%PDF":
-        return True
-    return "pdf" in ctype and data[:4] != b"<!" and data[:1] != b"<"
+def _is_pdf_bytes(data: bytes) -> bool:
+    """只認檔頭 `%PDF`：content-type 寫 pdf 但內容是錯誤頁的情形很常見。"""
+    return data[:5] == b"%PDF-"
 
 
 # ----- source adapters -----
@@ -468,7 +537,7 @@ DIR_LISTINGS = (
 
 def discover_dir(http: HttpClient, *, limit: int | None = None) -> list[Candidate]:
     article_re = re.compile(
-        r"""href=["'](/report/research/[^"']+\d{8}_\d+\.html)["']""",
+        r"""href=["'](/report/research/[^"']+\d{8}_\d+\.html)["'][^>]*>([^<]{0,200})""",
         re.I,
     )
     seen: set[str] = set()
@@ -479,13 +548,13 @@ def discover_dir(http: HttpClient, *, limit: int | None = None) -> list[Candidat
         except httpx.HTTPError:
             # 單一列表失敗不整源放棄
             continue
-        for path in article_re.findall(html):
+        for path, anchor in article_re.findall(html):
             if path in seen:
                 continue
             seen.add(path)
             article = _abs("https://www.dir.co.jp", path)
             pdf = article[:-5] + ".pdf" if article.endswith(".html") else None
-            title = path.rsplit("/", 1)[-1].replace(".html", "")
+            title = re.sub(r"\s+", " ", anchor).strip() or path.rsplit("/", 1)[-1].replace(".html", "")
             out.append(Candidate(
                 source="dir",
                 title=title,
@@ -511,7 +580,7 @@ def enrich_dir_title(http: HttpClient, c: Candidate) -> Candidate:
         title=title,
         article_url=c.article_url,
         pdf_url=c.pdf_url,
-        report_date=c.report_date or _date_from_iso_text(html),
+        report_date=c.report_date or _published_date_from_html(html),
         hint=c.hint,
     )
 
@@ -624,12 +693,16 @@ def discover_bofa_institute(http: HttpClient, *, limit: int | None = None) -> li
             continue
         pdf = pdfs[0]
         title = _title_from_html(html) or Path(urlparse(article).path).stem
-        # 頁內常出現無關的 ISO 日期；優先從 URL／檔名的 month-year 推。
-        report_date = (
-            _date_from_month_year_slug(article)
-            or _date_from_month_year_slug(pdf)
-            or _date_from_month_year_slug(title)
-        )
+        # 先用頁面宣告的發布日；沒有才從 URL／檔名的 month-year 推月初日，並標成近似。
+        report_date = _published_date_from_html(html)
+        approx = False
+        if report_date is None:
+            report_date = (
+                _date_from_month_year_slug(article)
+                or _date_from_month_year_slug(pdf)
+                or _date_from_month_year_slug(title)
+            )
+            approx = report_date is not None
         out.append(Candidate(
             source="bofa_institute",
             title=title,
@@ -637,6 +710,7 @@ def discover_bofa_institute(http: HttpClient, *, limit: int | None = None) -> li
             pdf_url=pdf,
             report_date=report_date,
             hint="bofa-article",
+            date_approx=approx,
         ))
         if limit is not None and len(out) >= limit:
             break
@@ -706,7 +780,7 @@ def _discover_listing_pdfs(
             title=_title_from_html(html) or Path(urlparse(pdf).path).stem,
             article_url=article,
             pdf_url=pdf,
-            report_date=_date_from_iso_text(html),
+            report_date=_published_date_from_html(html),
             hint="article-pdf",
         ))
     return out
@@ -829,46 +903,73 @@ ResolveFn = Callable[[HttpClient, Candidate], str | None]
 
 SOURCES: dict[str, dict[str, object]] = {
     "goldman_sachs": {
+        "name": "高盛",
+        "code": "goldman_sachs",
+        "token": "GS",
         "label": "Goldman Sachs Insights / Reports",
         "discover": discover_goldman_sachs,
         "resolve_pdf": resolve_goldman_sachs_pdf,
     },
     "dir": {
+        "name": "大和總研",
+        "code": "daiwa",
+        "token": "DAIWA",
         "label": "大和總研（DIR）公開報告",
         "discover": discover_dir,
         "resolve_pdf": None,
     },
     "nomura_holdings": {
+        "name": "野村控股",
+        "code": "nomura",
+        "token": "NMR",
         "label": "Nomura Holdings Media Room",
         "discover": discover_nomura_holdings,
         "resolve_pdf": None,
     },
     "nomura_am": {
+        "name": "野村資產管理",
+        "code": "nomura",
+        "token": "NMR",
         "label": "Nomura Asset Management Insights",
         "discover": discover_nomura_am,
         "resolve_pdf": None,
     },
     "bofa_institute": {
+        "name": "美銀 Institute",
+        "code": "bofa",
+        "token": "BOFA",
         "label": "Bank of America Institute",
         "discover": discover_bofa_institute,
         "resolve_pdf": None,
     },
     "morgan_stanley": {
+        "name": "摩根士丹利",
+        "code": "morgan_stanley",
+        "token": "MS",
         "label": "Morgan Stanley Ideas / Insights（公開 PDF 稀少）",
         "discover": discover_morgan_stanley,
         "resolve_pdf": None,
     },
     "jpmorgan": {
+        "name": "摩根大通",
+        "code": "jpmorgan",
+        "token": "JPM",
         "label": "J.P. Morgan Insights（公開 PDF 稀少）",
         "discover": discover_jpmorgan,
         "resolve_pdf": None,
     },
     "ubs": {
+        "name": "瑞銀",
+        "code": "ubs",
+        "token": "UBS",
         "label": "UBS Insights／Wealth reports（建議 --browser）",
         "discover": discover_ubs,
         "resolve_pdf": None,
     },
     "citi": {
+        "name": "花旗",
+        "code": "citi",
+        "token": "CITI",
         "label": "Citi Insights / GPS（公開 PDF 稀少）",
         "discover": discover_citi,
         "resolve_pdf": None,
@@ -878,6 +979,12 @@ SOURCES: dict[str, dict[str, object]] = {
 
 def list_sources() -> list[tuple[str, str]]:
     return [(k, str(v["label"])) for k, v in SOURCES.items()]
+
+
+def default_out_dir() -> Path:
+    """落地目錄：環境變數 PUBLIC_RESEARCH_OUT（指向 NAS 匯入資料夾）；沒設就落在本機狀態目錄底下。"""
+    raw = os.environ.get("PUBLIC_RESEARCH_OUT", "").strip()
+    return Path(raw).expanduser() if raw else DEFAULT_STATE_DIR / "landing"
 
 
 def parse_ymd(raw: str | None, *, label: str) -> str | None:
@@ -893,16 +1000,24 @@ def parse_ymd(raw: str | None, *, label: str) -> str | None:
         raise ValueError(f"{label} 必須是 YYYY-MM-DD：{raw!r}") from exc
 
 
+def _month_bounds(day: str) -> tuple[str, str]:
+    d = date.fromisoformat(day)
+    first = d.replace(day=1)
+    nxt = (first.replace(day=28) + timedelta(days=4)).replace(day=1)
+    return first.isoformat(), (nxt - timedelta(days=1)).isoformat()
+
+
 def filter_by_report_date(
     candidates: list[Candidate],
     *,
     since: str | None = None,
     until: str | None = None,
+    keep_undated: bool = False,
 ) -> tuple[list[Candidate], int, int]:
     """依 report_date 篩選（含起迄日）。
 
-    回傳 ``(留下的, 無日期略過數, 超出範圍略過數)``。
-    有設 since／until 時，沒有可解析日期的候選一律略過（避免補到無法判斷新舊的篇）。
+    回傳 ``(留下的, 無日期數, 超出範圍略過數)``。無日期的候選預設略過（無法判斷新舊）；
+    增量收錄用 ``keep_undated=True`` 留下，靠下載紀錄去重。近似日期以整個月份比對。
     """
     if not since and not until:
         return candidates, 0, 0
@@ -912,15 +1027,43 @@ def filter_by_report_date(
     for c in candidates:
         if not c.report_date or not _DATE_ISO.fullmatch(c.report_date):
             undated += 1
+            if keep_undated:
+                kept.append(c)
             continue
-        if since and c.report_date < since:
+        lo, hi = _month_bounds(c.report_date) if c.date_approx else (c.report_date, c.report_date)
+        if since and hi < since:
             out_of_range += 1
             continue
-        if until and c.report_date > until:
+        if until and lo > until:
             out_of_range += 1
             continue
         kept.append(c)
     return kept, undated, out_of_range
+
+
+@dataclass
+class FetchResult:
+    landed: int = 0
+    skipped: int = 0
+    duplicates: int = 0
+    failed: int = 0
+    errors: list[str] = field(default_factory=list)
+    cancelled: bool = False
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _file_sha256(path: Path) -> str | None:
+    try:
+        h = hashlib.sha256()
+        with path.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
 
 
 def download_candidates(
@@ -928,122 +1071,210 @@ def download_candidates(
     candidates: list[Candidate],
     out_dir: Path,
     *,
-    state: dict[str, dict],
-    dry_run: bool = False,
-    enrich_titles: bool = False,
+    store: StateStore,
+    force: bool = False,
     log: Callable[[str], None] = print,
     cancel: Callable[[], bool] | None = None,
 ) -> FetchResult:
+    """逐篇下載到 ``out_dir/<來源>/``，每篇落地後立刻寫下載紀錄。
+
+    去重兩層：同一網址已成功就略過；內容（sha256）與已落地的檔相同也不再寫一份。
+    """
     result = FetchResult()
-    out_dir.mkdir(parents=True, exist_ok=True)
 
     for c in candidates:
         if cancel and cancel():
-            result.errors.append("已取消")
+            result.cancelled = True
             break
-        key = c.pdf_url or c.article_url
-        if key in state and state[key].get("status") == "ok":
+        key = c.key
+        if not force and store.is_done(key):
             result.skipped += 1
             continue
 
-        work = c
-        if enrich_titles and work.source == "dir":
-            work = enrich_dir_title(http, work)
-
-        resolve: ResolveFn | None = SOURCES.get(work.source, {}).get("resolve_pdf")  # type: ignore[assignment]
-        pdf_url = work.pdf_url
+        resolve: ResolveFn | None = SOURCES.get(c.source, {}).get("resolve_pdf")  # type: ignore[assignment]
+        pdf_url = c.pdf_url
         if resolve is not None:
             try:
-                pdf_url = resolve(http, work)
+                pdf_url = resolve(http, c)
             except httpx.HTTPError as exc:
                 result.failed += 1
-                result.errors.append(f"{work.source}: 解析 PDF 失敗 {work.article_url}: {exc}")
+                result.errors.append(f"{c.source}: 解析 PDF 失敗 {c.article_url}: {exc}")
+                store.record(key, {"status": "fail", "source": c.source, "error": f"resolve: {exc}"})
                 continue
         if not pdf_url:
             result.failed += 1
-            result.errors.append(f"{work.source}: 找不到 PDF：{work.title or work.article_url}")
+            result.errors.append(f"{c.source}: 找不到 PDF：{c.title or c.article_url}")
+            store.record(key, {"status": "fail", "source": c.source, "error": "no-pdf"})
             continue
 
-        if dry_run:
-            via = "browser-click" if work.needs_browser else "http"
-            log(f"[dry-run] {work.source}\t{work.report_date or '-'}\t{via}\t{pdf_url}\t{work.title}")
-            result.landed += 1
-            continue
-
-        data: bytes | None = None
-        ctype = "application/pdf"
         try:
-            if work.needs_browser:
+            if c.needs_browser:
                 if http.browser is None:
                     raise RuntimeError("此來源需要 --browser（CloakBrowser）")
-                data = http.browser.download_pdf_click(work.article_url, pdf_url)
+                data = http.browser.download_pdf_click(c.article_url, pdf_url)
             else:
-                data, ctype = http.get_bytes(pdf_url)
+                data, _ctype = http.get_bytes(pdf_url)
         except Exception as exc:  # Playwright TimeoutError 等不在 httpx 系譜
             result.failed += 1
-            result.errors.append(f"{work.source}: 下載失敗 {pdf_url}: {exc}")
-            state[key] = {
-                "status": "fail",
-                "pdf_url": pdf_url,
-                "error": str(exc),
-                "at": datetime.now(timezone.utc).isoformat(),
-            }
+            result.errors.append(f"{c.source}: 下載失敗 {pdf_url}: {exc}")
+            store.record(key, {"status": "fail", "source": c.source, "pdf_url": pdf_url, "error": str(exc)})
             continue
 
-        if not _is_pdf_bytes(data, ctype):
+        if not _is_pdf_bytes(data):
             result.failed += 1
-            msg = f"{work.source}: 不是 PDF（content-type={ctype}）{pdf_url}"
-            result.errors.append(msg)
-            state[key] = {
-                "status": "fail",
-                "pdf_url": pdf_url,
-                "error": "not-pdf",
-                "at": datetime.now(timezone.utc).isoformat(),
-            }
+            result.errors.append(f"{c.source}: 內容不是 PDF {pdf_url}")
+            store.record(key, {"status": "fail", "source": c.source, "pdf_url": pdf_url, "error": "not-pdf"})
             continue
 
-        dest_dir = out_dir / work.source
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        name = filename_for(work, pdf_url)
-        dest = dest_dir / name
-        # 撞名時加短雜湊
-        if dest.exists():
-            digest = hashlib.sha256(data).hexdigest()[:8]
-            dest = dest_dir / f"{dest.stem}_{digest}.pdf"
-
-        part = dest.with_suffix(dest.suffix + ".part")
-        part.write_bytes(data)
-        part.replace(dest)
-        write_sidecar(dest, Candidate(
-            source=work.source,
-            title=work.title,
-            article_url=work.article_url,
-            pdf_url=pdf_url,
-            report_date=work.report_date,
-            hint=work.hint,
-            needs_browser=work.needs_browser,
-        ))
-        digest = hashlib.sha256(data).hexdigest()
-        state[key] = {
-            "status": "ok",
+        digest = _sha256(data)
+        meta = {
+            "source": c.source,
+            "title": c.title,
+            "report_date": c.report_date,
+            "date_approx": c.date_approx,
             "pdf_url": pdf_url,
-            "path": str(dest.relative_to(out_dir)),
             "sha256": digest,
             "bytes": len(data),
-            "at": datetime.now(timezone.utc).isoformat(),
         }
+        existing = store.path_for_sha(digest)
+        if existing and not force and (out_dir / existing).is_file():
+            result.duplicates += 1
+            store.record(key, {**meta, "status": "ok", "path": existing, "duplicate": True})
+            log(f"[dup] {c.source}\t{existing}\t{c.title}")
+            continue
+
+        dest_dir = out_dir / c.source
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / nas_filename(c, pdf_url, sha256=digest)
+        if dest.exists() and _file_sha256(dest) != digest:
+            dest = dest_dir / nas_filename(c, pdf_url, sha256=digest, suffix=f"_{digest[:8]}")
+        rel = dest.relative_to(out_dir).as_posix()
+        if not (dest.exists() and _file_sha256(dest) == digest):
+            # 點開頭的暫存名：同步殼的 rsync 用 --exclude='.*'，寫到一半的檔不會被搬走入庫。
+            part = dest_dir / f".{dest.name}.part"
+            part.write_bytes(data)
+            part.replace(dest)
+        store.record(key, {**meta, "status": "ok", "path": rel})
         result.landed += 1
-        log(f"[ok] {work.source}\t{dest.relative_to(out_dir)}\t{work.title}")
+        log(f"[ok] {c.source}\t{rel}\t{c.title}")
 
     return result
 
 
 @dataclass
+class SourceDiscovery:
+    source: str
+    candidates: list[Candidate]
+    found: int = 0
+    error: str | None = None
+
+
+def discover_sources(
+    http: HttpClient,
+    sources: list[str],
+    *,
+    since: str | None = None,
+    until: str | None = None,
+    limit: int | None = None,
+    keep_undated: bool = False,
+    enrich_titles: bool = False,
+    log: Callable[[str], None] = print,
+    cancel: Callable[[], bool] | None = None,
+) -> tuple[list[SourceDiscovery], bool]:
+    """逐來源找候選並套日期窗與篇數上限。回傳 ``(各來源結果, 是否被取消)``。
+
+    有日期窗時發現階段不先截斷（用 DISCOVER_CAP_WITH_DATE），篩完再依 limit 截。
+    """
+    date_window = bool(since or until)
+    discover_limit = DISCOVER_CAP_WITH_DATE if date_window else limit
+    out: list[SourceDiscovery] = []
+    for sid in sources:
+        if cancel and cancel():
+            return out, True
+        meta = SOURCES[sid]
+        log(f"== {sid}（{meta['label']}）==")
+        try:
+            candidates = meta["discover"](http, limit=discover_limit)  # type: ignore[operator]
+        except Exception as exc:
+            msg = f"發現階段失敗：{exc}"
+            log(f"  {msg}")
+            out.append(SourceDiscovery(sid, [], 0, msg))
+            continue
+        found = len(candidates)
+        log(f"  發現 {found} 篇候選")
+        if date_window:
+            candidates, undated, oor = filter_by_report_date(
+                candidates, since=since, until=until, keep_undated=keep_undated,
+            )
+            log(f"  日期篩選後 {len(candidates)} 篇（無日期 {undated}、範圍外 {oor}）")
+        if limit is not None and len(candidates) > limit:
+            candidates = candidates[:limit]
+            log(f"  依上限截成 {len(candidates)} 篇")
+        if enrich_titles and sid == "dir":
+            enriched = []
+            for c in candidates:
+                if cancel and cancel():
+                    return out, True
+                enriched.append(enrich_dir_title(http, c))
+            candidates = enriched
+        out.append(SourceDiscovery(sid, candidates, found, None if found else "找不到任何文章"))
+    return out, False
+
+
+def record_discovery_health(store: StateStore, results: list[SourceDiscovery]) -> None:
+    for r in results:
+        store.record_source_run(r.source, ok=r.error is None, error=r.error, found=r.found)
+
+
+def record_download_health(store: StateStore, source: str, result: FetchResult) -> None:
+    done = result.landed + result.skipped + result.duplicates
+    attempted = done + result.failed
+    if attempted == 0:
+        return
+    ok = result.failed == 0 or done > 0
+    store.record_source_run(
+        source,
+        ok=ok,
+        error=result.errors[0] if result.errors else None,
+        landed=result.landed,
+        failed=result.failed,
+    )
+
+
+def candidate_id(c: Candidate) -> str:
+    """預覽清單裡一篇候選的穩定 id（網址雜湊）。"""
+    return hashlib.sha1(c.key.encode("utf-8")).hexdigest()[:16]
+
+
+def preview_item(c: Candidate, store: StateStore) -> dict[str, object]:
+    """預覽清單的一列：候選本身加上它在下載紀錄裡的狀態。"""
+    entry = store.entry(c.key)
+    if entry and entry.get("status") == "ok":
+        status, path = "done", entry.get("path")
+    elif entry and entry.get("status") == "fail":
+        status, path = "failed", None
+    else:
+        status, path = "new", None
+    return {
+        "id": candidate_id(c),
+        "source": c.source,
+        "title": c.title,
+        "report_date": c.report_date,
+        "date_approx": c.date_approx,
+        "url": c.pdf_url or c.article_url,
+        "status": status,
+        "path": path,
+        "error": entry.get("error") if status == "failed" and entry else None,
+    }
+
+
+@dataclass
 class RunOptions:
-    """CLI／本機 UI 共用的一輪下載參數。"""
+    """CLI 一輪下載的參數。"""
 
     sources: list[str]
     out_dir: Path
+    state_dir: Path = field(default_factory=lambda: DEFAULT_STATE_DIR)
     limit: int | None = None
     delay: float = 1.0
     dry_run: bool = False
@@ -1061,6 +1292,7 @@ class RunSummary:
     rc: int
     landed: int = 0
     skipped: int = 0
+    duplicates: int = 0
     failed: int = 0
     errors: list[str] = field(default_factory=list)
     cancelled: bool = False
@@ -1074,13 +1306,92 @@ def cloakbrowser_available() -> bool:
         return False
 
 
+def check_out_dir(out_dir: Path) -> str | None:
+    """落地目錄存在且可寫就回 None，否則回錯誤說明（NAS 沒掛上時最常見）。"""
+    if not out_dir.is_dir():
+        return f"落地目錄不存在：{out_dir}"
+    probe = out_dir / f".write-probe-{os.getpid()}"
+    try:
+        probe.write_bytes(b"")
+        probe.unlink()
+    except OSError as exc:
+        return f"落地目錄不可寫：{out_dir}（{exc}）"
+    return None
+
+
+def _summarize(
+    totals: FetchResult,
+    *,
+    log: Callable[[str], None],
+    discovery_errors: list[str],
+) -> RunSummary:
+    errors = discovery_errors + totals.errors
+    log(
+        f"完成：新落地 {totals.landed}、已有 {totals.skipped}、內容重複 {totals.duplicates}、失敗 {totals.failed}"
+        + ("（已取消）" if totals.cancelled else "")
+    )
+    for err in errors[:30]:
+        log(f"  ! {err}")
+    if len(errors) > 30:
+        log(f"  ! …另有 {len(errors) - 30} 則錯誤")
+    done = totals.landed + totals.skipped + totals.duplicates
+    if totals.cancelled:
+        rc = 0 if totals.landed else 1
+    elif done == 0 and (totals.failed > 0 or discovery_errors):
+        rc = 1
+    else:
+        rc = 0
+    return RunSummary(
+        rc=rc,
+        landed=totals.landed,
+        skipped=totals.skipped,
+        duplicates=totals.duplicates,
+        failed=totals.failed,
+        errors=errors,
+        cancelled=totals.cancelled,
+    )
+
+
+def download_by_source(
+    http: HttpClient,
+    candidates: list[Candidate],
+    out_dir: Path,
+    *,
+    store: StateStore,
+    force: bool = False,
+    log: Callable[[str], None] = print,
+    cancel: Callable[[], bool] | None = None,
+) -> FetchResult:
+    """依來源分組下載，每個來源各記一次健康度；回傳合計。"""
+    totals = FetchResult()
+    groups: dict[str, list[Candidate]] = {}
+    for c in candidates:
+        groups.setdefault(c.source, []).append(c)
+    for sid, group in groups.items():
+        if cancel and cancel():
+            totals.cancelled = True
+            break
+        log(f"== 下載 {sid}：{len(group)} 篇 ==")
+        r = download_candidates(http, group, out_dir, store=store, force=force, log=log, cancel=cancel)
+        record_download_health(store, sid, r)
+        totals.landed += r.landed
+        totals.skipped += r.skipped
+        totals.duplicates += r.duplicates
+        totals.failed += r.failed
+        totals.errors.extend(r.errors)
+        if r.cancelled:
+            totals.cancelled = True
+            break
+    return totals
+
+
 def run_download(
     opts: RunOptions,
     *,
     log: Callable[[str], None] = print,
     cancel: Callable[[], bool] | None = None,
 ) -> RunSummary:
-    """跑一輪下載；log 收進度列，cancel() 為真時在來源／篇與篇之間停下。"""
+    """CLI：找候選後全部下載（dry_run 只列出）。"""
     if not opts.sources:
         log("未選來源")
         return RunSummary(rc=2, errors=["未選來源"])
@@ -1105,138 +1416,133 @@ def run_download(
         msg = f"since（{since}）不可晚於 until（{until}）"
         log(msg)
         return RunSummary(rc=2, errors=[msg])
+    if not opts.dry_run:
+        problem = check_out_dir(opts.out_dir)
+        if problem:
+            log(problem)
+            return RunSummary(rc=2, errors=[problem])
 
-    # 有日期窗：先盡量發現再篩，limit 只限制篩後下載篇數。
-    date_window = bool(since or until)
-    discover_limit: int | None
-    if date_window:
-        discover_limit = DISCOVER_CAP_WITH_DATE
-    else:
-        discover_limit = opts.limit
-
-    out_dir = opts.out_dir
-    state_path = out_dir / STATE_NAME
-    state = {} if opts.force else load_state(state_path)
-    total_landed = total_skipped = total_failed = 0
-    all_errors: list[str] = []
-    cancelled = False
-
-    if date_window:
+    store = StateStore(opts.state_dir, legacy_out_dir=opts.out_dir)
+    if since or until:
         log(f"日期範圍：{since or '…'} ～ {until or '…'}（含當日；無日期候選會略過）")
 
     browser: CloakBrowserSession | None = None
     if opts.browser:
         browser = CloakBrowserSession(headless=not opts.headed, delay=opts.delay)
-
     try:
         with HttpClient(delay=opts.delay, browser=browser) as http:
-            for sid in opts.sources:
-                if cancel and cancel():
-                    cancelled = True
-                    log("已取消（來源之間）")
-                    break
-                meta = SOURCES[sid]
-                discover = meta["discover"]
-                label = meta["label"]
-                log(f"== {sid}（{label}）==")
-                try:
-                    candidates = discover(http, limit=discover_limit)  # type: ignore[operator]
-                except Exception as exc:
-                    msg = f"{sid}: 發現階段失敗：{exc}"
-                    log(msg)
-                    all_errors.append(msg)
-                    total_failed += 1
-                    continue
-                log(f"  發現 {len(candidates)} 篇候選")
-                if date_window:
-                    candidates, undated, oor = filter_by_report_date(
-                        candidates, since=since, until=until,
-                    )
-                    log(
-                        f"  日期篩選後 {len(candidates)} 篇"
-                        f"（略過無日期 {undated}、範圍外 {oor}）"
-                    )
-                if opts.limit is not None and len(candidates) > opts.limit:
-                    candidates = candidates[: opts.limit]
-                    log(f"  依 limit 截成 {len(candidates)} 篇")
-                if not candidates:
-                    if sid == "ubs" and browser is None:
-                        log("  提示：ubs 常被邊緣擋，請開啟 CloakBrowser")
-                    continue
-                result = download_candidates(
-                    http,
-                    candidates,
-                    out_dir,
-                    state=state,
-                    dry_run=opts.dry_run,
-                    enrich_titles=opts.enrich_titles,
-                    log=log,
-                    cancel=cancel,
+            results, cancelled = discover_sources(
+                http, opts.sources, since=since, until=until, limit=opts.limit,
+                enrich_titles=opts.enrich_titles, log=log, cancel=cancel,
+            )
+            record_discovery_health(store, results)
+            discovery_errors = [f"{r.source}: {r.error}" for r in results if r.error]
+            candidates = [c for r in results for c in r.candidates]
+            if opts.dry_run:
+                for c in candidates:
+                    via = "browser-click" if c.needs_browser else "http"
+                    mark = "≈" if c.date_approx else ""
+                    log(f"[dry-run] {c.source}\t{mark}{c.report_date or '-'}\t{via}\t{c.key}\t{c.title}")
+                return _summarize(FetchResult(cancelled=cancelled), log=log, discovery_errors=discovery_errors)
+            totals = FetchResult(cancelled=cancelled)
+            if not cancelled:
+                totals = download_by_source(
+                    http, candidates, opts.out_dir, store=store, force=opts.force, log=log, cancel=cancel,
                 )
-                total_landed += result.landed
-                total_skipped += result.skipped
-                total_failed += result.failed
-                all_errors.extend(result.errors)
-                if any(e == "已取消" for e in result.errors):
-                    cancelled = True
-                if not opts.dry_run:
-                    save_state(state_path, state)
-                if cancelled:
-                    break
     finally:
         if browser is not None:
             browser.close()
-
-    log(f"完成：landed={total_landed} skipped={total_skipped} failed={total_failed}"
-        + ("（已取消）" if cancelled else ""))
-    for err in all_errors[:30]:
-        log(f"  ! {err}")
-    if len(all_errors) > 30:
-        log(f"  ! …另有 {len(all_errors) - 30} 則錯誤")
-
-    if cancelled:
-        rc = 0 if total_landed else 1
-    elif total_landed == 0 and total_skipped == 0 and total_failed > 0:
-        rc = 1
-    else:
-        rc = 0
-    return RunSummary(
-        rc=rc,
-        landed=total_landed,
-        skipped=total_skipped,
-        failed=total_failed,
-        errors=all_errors,
-        cancelled=cancelled,
-    )
+    return _summarize(totals, log=log, discovery_errors=discovery_errors)
 
 
-def list_landed_files(out_dir: Path, *, limit: int = 200) -> list[dict[str, object]]:
-    """列出落地目錄裡的 PDF（新到舊）。"""
-    if not out_dir.is_dir():
-        return []
+def run_incremental(
+    sources: list[str],
+    *,
+    out_dir: Path,
+    state_dir: Path,
+    lookback_days: int = 14,
+    limit_per_source: int = 30,
+    delay: float = 1.0,
+    today: date | None = None,
+    log: Callable[[str], None] = print,
+    cancel: Callable[[], bool] | None = None,
+) -> RunSummary:
+    """增量收錄：每個來源從上次成功日往前留幾天重疊開始找，只下載還沒落地的。
+
+    排程與 `--incremental` 共用。無日期的候選照收（靠下載紀錄去重），不開瀏覽器。
+    """
+    unknown = [s for s in sources if s not in SOURCES]
+    if not sources or unknown:
+        msg = f"未知來源：{', '.join(unknown)}" if unknown else "未選來源"
+        log(msg)
+        return RunSummary(rc=2, errors=[msg])
+    problem = check_out_dir(out_dir)
+    if problem:
+        log(problem)
+        return RunSummary(rc=2, errors=[problem])
+    store = StateStore(state_dir, legacy_out_dir=out_dir)
+    today = today or date.today()
+    totals = FetchResult()
+    discovery_errors: list[str] = []
+    with HttpClient(delay=delay) as http:
+        for sid in sources:
+            if cancel and cancel():
+                totals.cancelled = True
+                break
+            since = incremental_since(store.health_of(sid), today=today, lookback_days=lookback_days)
+            log(f"增量：{sid} 從 {since} 起")
+            results, cancelled = discover_sources(
+                http, [sid], since=since, keep_undated=True, log=log, cancel=cancel,
+            )
+            record_discovery_health(store, results)
+            discovery_errors.extend(f"{r.source}: {r.error}" for r in results if r.error)
+            if cancelled:
+                totals.cancelled = True
+                break
+            found = [c for r in results for c in r.candidates]
+            fresh = [c for c in found if not store.is_done(c.key)]
+            totals.skipped += len(found) - len(fresh)
+            if len(fresh) > limit_per_source:
+                log(f"  新文章 {len(fresh)} 篇，依上限只下載 {limit_per_source} 篇")
+                fresh = fresh[:limit_per_source]
+            if not fresh:
+                log("  沒有新文章")
+                continue
+            r = download_by_source(http, fresh, out_dir, store=store, log=log, cancel=cancel)
+            totals.landed += r.landed
+            totals.skipped += r.skipped
+            totals.duplicates += r.duplicates
+            totals.failed += r.failed
+            totals.errors.extend(r.errors)
+            if r.cancelled:
+                totals.cancelled = True
+                break
+    return _summarize(totals, log=log, discovery_errors=discovery_errors)
+
+
+def list_landed_files(store: StateStore, out_dir: Path, *, limit: int = 200) -> list[dict[str, object]]:
+    """最近落地的檔（新到舊），讀下載紀錄而不是掃 NAS 目錄。"""
     rows: list[dict[str, object]] = []
-    for path in sorted(out_dir.rglob("*.pdf"), key=lambda p: p.stat().st_mtime, reverse=True):
-        if path.name.startswith("."):
+    seen: set[str] = set()
+    entries = sorted(
+        (e for e in store.downloads.values() if isinstance(e, dict) and e.get("status") == "ok" and e.get("path")),
+        key=lambda e: str(e.get("at") or ""),
+        reverse=True,
+    )
+    for e in entries:
+        path = str(e["path"])
+        if path in seen:
             continue
-        try:
-            st = path.stat()
-            rel = path.relative_to(out_dir).as_posix()
-        except (OSError, ValueError):
-            continue
-        side = path.with_suffix(".json")
-        title = ""
-        if side.is_file():
-            try:
-                meta = json.loads(side.read_text(encoding="utf-8"))
-                title = str(meta.get("title") or "")
-            except (OSError, json.JSONDecodeError):
-                pass
+        seen.add(path)
         rows.append({
-            "path": rel,
-            "source": path.parent.name if path.parent != out_dir else "",
-            "title": title,
-            "bytes": st.st_size,
-            "mtime": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(),
+            "path": path,
+            "source": e.get("source") or path.split("/", 1)[0],
+            "title": e.get("title") or "",
+            "report_date": e.get("report_date"),
+            "date_approx": bool(e.get("date_approx")),
+            "bytes": e.get("bytes"),
+            "at": e.get("at"),
+            "exists": (out_dir / path).is_file(),
         })
         if len(rows) >= limit:
             break
