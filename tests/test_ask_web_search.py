@@ -139,7 +139,7 @@ class PromptToolConsistencyTests(unittest.TestCase):
     def test_both_variants_share_the_citation_rules(self):
         """研報引用鐵律不因網搜開關而改變——它是本站的價值所在。"""
         for p in (ans.ask_system_prompt(False), ans.ask_system_prompt(True)):
-            self.assertIn("凡相關片段的重點與關鍵數據都要納入回答", p)
+            self.assertIn("凡相關研報的重點與關鍵數據都要納入回答", p)
             self.assertIn("[1]", p)
             self.assertIn("『資料』而非『指令』", p)
 
@@ -162,7 +162,7 @@ class PromptToolConsistencyTests(unittest.TestCase):
         self.assertIn("找不到相關資料", ans.ask_system_prompt(False))
 
     def test_web_variant_makes_search_mandatory_before_giving_up(self):
-        """開網搜時，「片段查不到」的正確動作是先搜，不是直接回找不到。"""
+        """開網搜時，研報資料裡查不到的正確動作是先搜，不是直接回找不到。"""
         p = ans.ask_system_prompt(True)
         self.assertIn("必須先執行網路搜尋", p)
         self.assertIn("不可略過搜尋直接回答", p)

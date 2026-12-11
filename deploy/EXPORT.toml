@@ -164,6 +164,7 @@ include = [
   "tests/test_entitlement.py",
   "tests/test_env_loading.py",
   "tests/test_estimate_backfill.py",
+  "tests/test_eval_answer_format.py",
   "tests/test_eval_dataset.py",
   "tests/test_eval_extraction.py",
   "tests/test_eval_gate.py",

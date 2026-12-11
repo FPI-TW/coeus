@@ -134,7 +134,43 @@ class ScaleUpDefaultsTests(unittest.TestCase):
 
     def test_system_prompt_encourages_synthesis(self):
         from app.services.answer import SYSTEM_PROMPT
-        self.assertIn("凡相關片段的重點與關鍵數據都要納入回答", SYSTEM_PROMPT)
+        self.assertIn("凡相關研報的重點與關鍵數據都要納入回答", SYSTEM_PROMPT)
+
+    def test_system_prompt_shapes_the_answer_by_question_type(self):
+        """單一事實題直答；開放題先給結論、依機構或主題展開、附注意事項與下一步。"""
+        from app.services.answer import SYSTEM_PROMPT
+        for needle in (
+            "單一事實題", "用一兩句直接回答並標來源", "不加小標",
+            "開頭一段直接給答案", "依機構分條", "機構名、報告日期、數字與主要依據",
+            "修正過程", "分歧在哪裡", "「解讀時要注意」", "用一句問句提議一個具體的下一步",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, SYSTEM_PROMPT)
+
+    def test_system_prompt_keeps_the_faithfulness_floor(self):
+        """數字與看法都要有來源；推算寫出依據；歸納不超出看得到的機構。"""
+        from app.services.answer import SYSTEM_PROMPT
+        for needle in (
+            "所有數字、日期與機構看法都要標來源編號",
+            "推算只能用已標來源的數字", "寫出是用哪兩個數字算的",
+            "就目前資料中的 N 家而言", "不要替沒看到的機構下結論",
+            "最多三點、每點一句", "每一點都必須是研報資料裡有依據的事實並標來源編號",
+            "不要寫沒有來源編號的否定句或提醒句", "也不要逐項交代哪一份研報沒寫什麼",
+            "改用一句帶來源編號的正面陳述", "只提議靠現有研報資料做得到的事",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, SYSTEM_PROMPT)
+
+    def test_system_prompt_names_internal_terms_only_to_forbid_them(self):
+        """模型會沿用提示裡的稱呼：「片段」只能出現在禁用清單那一句。"""
+        from app.services import answer as ans
+        for web in (False, True):
+            prompt = ans.ask_system_prompt(web)
+            with self.subTest(web=web):
+                self.assertIn("回答裡不要出現「片段」「參考片段」「脈絡」「檢索」這類系統內部用語", prompt)
+                rest = prompt.replace("「片段」「參考片段」「脈絡」「檢索」", "")
+                for term in ("片段", "脈絡"):
+                    self.assertNotIn(term, rest)
 
 
 class RelevanceFloorTests(unittest.TestCase):
@@ -301,6 +337,15 @@ class PromptAndCitationTests(unittest.TestCase):
             Source(2, "r2", "乙.pdf", "US", None),
         ]
         self.assertEqual(cited_report_ids("[2][1][2]", sources), ["r1", "r2"])
+
+    def test_user_prompt_avoids_internal_terms(self):
+        """使用者訊息的標籤也是模型學稱呼的來源：不寫「參考片段」，連同續問的那一段。"""
+        for history in ("", "Q1: 舊問\nA1: 舊答"):
+            p = build_user_prompt("台積電如何？", "[1] 報告：甲.pdf\n內容。", history)
+            with self.subTest(history=bool(history)):
+                self.assertNotIn("片段", p)
+                self.assertNotIn("脈絡", p)
+                self.assertIn("研報資料：\n[1] 報告：甲.pdf", p)
 
     def test_user_prompt_mentions_recency_preference(self):
         # user_prompt 應引導模型優先採用較新研報（呼應「以最新研報為主」）
