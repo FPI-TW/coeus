@@ -523,7 +523,11 @@ def _cleared_note(cleared: list[str]) -> str:
 def cmd_idle_check(ctx: Ctx, api: rr.RunPod, now: float, webhook: str) -> int:
     a = ctx.args
     state_path = Path(a.state_file).expanduser()
-    running = [p for p in find_pods(api, None, "自動關") if not is_stopped(p)]
+    running = [p for p in api.list_named() if not is_stopped(p)]
+    if len(running) > 1:
+        listing = "\n".join(f"  {pod_line(p)}" for p in running)
+        raise rr.RecreateError(f"名稱是 {rr.POD_NAME} 而在跑的 Pod 有 {len(running)} 台，不自動關；沒有改任何東西。\n"
+                               f"{listing}\n多的到 RunPod 主控台刪除，或以 {SELF} off --pod-id <id> 逐台關。")
     if not running:
         clear_idle_state(state_path)
         ctx.say(f"沒有在跑的 {rr.POD_NAME}，什麼都不做。")
@@ -571,10 +575,12 @@ def cmd_idle_check(ctx: Ctx, api: rr.RunPod, now: float, webhook: str) -> int:
         ctx.console.warn(f"失敗：{e.text}。{e.detail}")
         last = state.get("notified_at")
         if last is None or now - last >= a.notify_interval_minutes * 60:
+            remedy = (f"在辦公室主機 aws sso login 後跑 {SELF} off --yes" if e.reason == "ec2_unreachable" else
+                      f"在辦公室主機跑 {SELF} off --yes（原因見 journalctl -u report-mark-rerank-idle）")
             sent = notify_slack(
                 ctx, webhook, "BLOCKED", "WARNING", e.reason,
                 f"遠端 rerank 的 Pod {pod_id} 已閒置 {minutes} 分鐘但無法自動關：{e.text}。Pod 還在跑、持續計費。"
-                f"處置：在辦公室主機 aws sso login 後跑 {SELF} off --yes")
+                f"處置：{remedy}")
             if sent:
                 state["notified_at"] = now
         save_idle_state(state_path, state)

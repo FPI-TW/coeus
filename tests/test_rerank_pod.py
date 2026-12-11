@@ -749,6 +749,8 @@ class IdleCheckTests(_Case):
         self.assertEqual(post["reason"], "pod_stop_failed")
         self.assertIn("停止 Pod 失敗（已清空：正式環境、測試環境）", post["text"])
         self.assertIn("持續計費", post["text"])
+        self.assertNotIn("aws sso login", post["text"])
+        self.assertIn("journalctl -u report-mark-rerank-idle", post["text"])
 
     def test_counter_reset_or_new_pod_restarts_the_clock(self):
         self.check()
@@ -791,6 +793,13 @@ class IdleCheckTests(_Case):
         self.assertEqual(self.check(), 1)
         self.assert_untouched()
         self.assertIn("2 台", self.err.getvalue())
+
+    def test_extra_stopped_pod_does_not_block(self):
+        self.w.add_pod(POD2, "EXITED")
+        self.check()
+        self.advance(30)
+        self.assertEqual(self.check(), 0, self.output())
+        self.assertEqual(self.w.pods[POD]["status"], "EXITED")
 
     def test_threshold_from_flag_and_environment(self):
         self.check()
