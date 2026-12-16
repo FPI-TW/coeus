@@ -19,10 +19,10 @@
 
 - AWS account：`607063196781`；Region：`ap-southeast-1`
 - Stack：`report-research-staging`；stack termination protection 與 RDS deletion protection 均啟用
-- EC2：`c7i.xlarge`（範本允許升到 `c7i.2xlarge`）、Ubuntu 24.04 LTS amd64、100 GiB encrypted gp3、IMDSv2、管理只走 SSM（無 SSH、無 key pair）
+- EC2：`t3.large`（固定效能回退機型為 `c7i.xlarge`／`c7i.2xlarge`）、Ubuntu 24.04 LTS amd64、100 GiB encrypted gp3、IMDSv2、管理只走 SSM（無 SSH、無 key pair）
 - 入站：只有 TCP/443，來源限定 Cloudflare IPv4 範圍（managed prefix list `CloudflareOriginPrefixList`）；不開 SSH、TCP/80、TCP/8097、RDS/5432 或 `0.0.0.0/0`
 - 公網位址：同一個 stack 管理並綁定 EC2 的 Elastic IP；`research.tingfong.com` 的橘雲 A record 指向它（值以 stack output `Ec2ElasticIpAddress` 為準；2026-10-01 建立時是 `13.215.135.59`）
-- RDS：PostgreSQL 16、`db.m7g.large`（範本允許升到 `db.m7g.xlarge`）、Single-AZ、private、100 GiB encrypted gp3、上限 500 GiB、自動備份保留 7 天、`rds.force_ssl=1`、資料庫名 `research`
+- RDS：PostgreSQL 16、`db.t4g.large`（固定效能回退機型為 `db.m7g.large`／`db.m7g.xlarge`）、Single-AZ、private、100 GiB encrypted gp3、上限 500 GiB、自動備份保留 7 天、`rds.force_ssl=1`、資料庫名 `research`
 - VPC：`10.20.0.0/16`；EC2 在 public subnet，RDS 在跨兩 AZ 的 private subnet group，沒有 NAT
 
 Stack outputs 是資源 ID、RDS endpoint 與 managed secret ARN 的權威來源；不要把 secret value 寫入文件或命令列。
@@ -110,7 +110,7 @@ aws sts get-caller-identity --profile report-research --region ap-southeast-1
 aws ec2 describe-instance-type-offerings \
   --profile report-research --region ap-southeast-1 \
   --location-type availability-zone \
-  --filters Name=instance-type,Values=c7i.xlarge
+  --filters Name=instance-type,Values=t3.large
 
 aws ssm get-parameter \
   --profile report-research --region ap-southeast-1 \
@@ -123,10 +123,10 @@ aws rds describe-db-engine-versions \
 aws rds describe-orderable-db-instance-options \
   --profile report-research --region ap-southeast-1 \
   --engine postgres --engine-version <EXACT_16_MINOR> \
-  --db-instance-class db.m7g.large --vpc
+  --db-instance-class db.t4g.large --vpc
 ```
 
-選用目標 Region 中最高且 `db.m7g.large` 可訂購的 PostgreSQL 16 minor，寫進 [`parameters-staging.json`](parameters-staging.json)（目前固定 `16.15` 與 subnet choice `a`）。若 `c7i.xlarge` 只在第二個 stack AZ 供應，部署參數使用 `Ec2SubnetChoice=b`。
+選用目標 Region 中最高且 `db.t4g.large` 可訂購的 PostgreSQL 16 minor，寫進 [`parameters-staging.json`](parameters-staging.json)（目前固定 `16.15` 與 subnet choice `a`）。若 `t3.large` 只在第二個 stack AZ 供應，部署參數使用 `Ec2SubnetChoice=b`。
 
 ## 驗證與初次建立（CREATE）change set
 
@@ -185,10 +185,10 @@ aws cloudformation wait stack-create-complete \
 
 ## 既有 stack 更新（UPDATE）change set
 
-既有 `report-research-staging` 必須使用 `UPDATE`，先完成上節的 lint、Guard 與 template validation，並重新核對帳號與 stack 狀態。初次建立用的 `parameters-staging.json` 只含兩個參數，不可直接套用於更新；下例逐一對範本現有六個參數指定 `UsePreviousValue=true`，避免省略參數而套入範本預設值，或重設既有機型、AZ 選擇與 PostgreSQL 版本。不得同時指定該參數的 `ParameterValue`。
+既有 `report-research-staging` 使用 `UPDATE`，先完成上節的 lint、Guard 與 template validation，並重新核對帳號與 stack 狀態。初次建立用的 `parameters-staging.json` 只含兩個參數。下例對七個既有參數指定 `UsePreviousValue=true`，保留機型、AMI、AZ 選擇與 PostgreSQL 版本。每個參數在 `UsePreviousValue` 與 `ParameterValue` 之間擇一。
 參考 [AWS create-change-set 參數規則](https://docs.aws.amazon.com/cli/latest/reference/cloudformation/create-change-set.html)。
 
-`LatestAmiId` 是 SSM parameter type：`UsePreviousValue=true` 保留的是 Parameter Store key，CloudFormation 建立 change set 時仍會解析其當時最新值，並未固定原本的 AMI ID。先比對現有 stack 與 change set 的 `Parameters`（含 `ResolvedValue`），再檢查 `Ec2Instance.ImageId` 與 replacement；若 AMI 變動造成未預期的 EC2 替換，立即停止，不執行此 change set。
+`LatestAmiId` 是 SSM parameter type。`UsePreviousValue=true` 保留 Parameter Store key，CloudFormation 仍會解析當時的最新值。既有主機更新時，以 `describe-instances` 查到的 `ImageId` 固定 `Ec2AmiIdOverride`，並確認 change set 保留實際 AMI。新 stack 可將 override 留空，使用 SSM 解析的 AMI。
 參考 [AWS SSM parameter 更新語意](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cloudformation-supplied-parameter-types.html)。
 
 先唯讀取得現有狀態，再建立計畫（將 `UPDATE_CHANGE_SET_NAME` 的時間戳換成此次唯一值）：
@@ -213,7 +213,8 @@ aws cloudformation create-change-set \
     ParameterKey=Ec2SubnetChoice,UsePreviousValue=true \
     ParameterKey=DbInstanceClass,UsePreviousValue=true \
     ParameterKey=DbEngineVersion,UsePreviousValue=true \
-    ParameterKey=LatestAmiId,UsePreviousValue=true
+    ParameterKey=LatestAmiId,UsePreviousValue=true \
+    ParameterKey=Ec2AmiIdOverride,UsePreviousValue=true
 
 aws cloudformation wait change-set-create-complete \
   --profile report-research --region ap-southeast-1 \
@@ -252,12 +253,17 @@ aws cloudformation wait stack-update-complete \
 
 範本若增減參數，必須同步更新此清單；新參數沒有 previous value 時，要先明確選定並審查其值。刻意調整既有參數時亦須另行審查，不可直接沿用此保留原值的更新範例。
 
+## 正式環境縮規與 CloudFormation 對齊
+
+- 2026-12-15 建立 RDS 加密手動快照 `report-research-pre-rightsize-20261215-163522` 後，以 drift-aware change set `rds-rightsize-20261215-162411` 將 RDS 從 `db.m7g.large` 原地改為 `db.t4g.large`，並將範本的備份保留期與實際的 7 天對齊。
+- 同日確認加密根磁碟快照 `snap-0118d73ace6beefaa` 完成後，以 EC2 stop → modify instance type → start 原地將 `c7i.xlarge` 改為 `t3.large`。合併計畫曾將 EC2 與 Elastic IP 關聯標為 `Replacement=Conditional`，因此採原地調整再同步 stack。EC2 的 CPU credit 模式為 `unlimited`。
+- 2026-12-16 執行 `ec2-rightsize-reconcile-20261215-1742`，以 `SyncWithActual` 將 stack 的 `Ec2InstanceType` 對齊 `t3.large`。驗收狀態為 `UPDATE_COMPLETE`，已核對原 EC2、AMI、根磁碟、Elastic IP、SSM 與 RDS。IAM 政策仍限於同一個 RDS managed secret，`/healthz` 回 HTTP 200。
+
 ## 已知 drift 與待確認事項
 
 以下除另註查證日期的項目外，是 2026-10-05 留下、之後沒有在 repo 這側重新查證的狀態；動 stack 或 Cloudflare 之前先核對。
 
-- **RDS 備份保留期的 drift**：實際值是 7 天（2026-10-05 以 RDS `ModifyDBInstance` 原地調整，未替換執行個體），repo 的範本也是 7，但當時**已部署的範本仍記錄 1 天**。一般的 UPDATE change set 會把 `Database` 的 `BackupRetentionPeriod` 1 → 7 標成 `Replacement=Conditional`，照上節的規則要停止、不執行。正確做法是建立 drift-aware change set：在上節的 `create-change-set` 加 `--deployment-mode REVERT_DRIFT`，核對完整 actual／previous／desired state；預期只有 `Database` 的保留期對齊與 `Ec2Instance` 的 Metadata 修改（`Replacement=False`，不得動 `ImageId` 或其他 Properties），不得替換 EC2／RDS，也不得修改 IAM 權限。
-  參考 [drift-aware change sets](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/drift-aware-change-sets.html)。
+- **RDS TLS 參數的 drift 顯示**（2026-12-16 查證）。對齊計畫列出將 `rds.force_ssl=1` 寫回參數群組。部署後參數群組為 `in-sync`，RDS API 回報有效值仍為 `1`，來源為 `system`。之後的 drift-aware change set 若再列出這項差異，應比對實際、上次部署及目標值。[AWS drift-aware change sets 說明](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/drift-aware-change-sets.html)
 - **drift-aware change set 需要讀 IAM**：`PowerUserAccess` 缺 `iam:GetRole`，計畫會在讀取 EC2 role 時失敗。先由 IAM 管理者把 [staging-state-read-policy.json](staging-state-read-policy.json) 加到部署操作身分（只開放讀取現有的 EC2 role／instance profile，不含 IAM 寫入或 PassRole），重新佈建 SSO permission set 後取得新 session。
 - **HTTP → HTTPS 轉址**：2026-10-05 驗收時 `http://research.tingfong.com/` 回 522（來源站不聽 80）。要在 Cloudflare 開 Always Use HTTPS，或只對此 hostname 加 Single Redirect（`http://research.tingfong.com/*` → `https://research.tingfong.com/${1}`、301、保留 query string）。
 - **R2 bucket 的 CORS**（2026-11-19 查證）：已設定。從 EC2 以 presigned URL 實測，OPTIONS 回 204、`Access-Control-Allow-Origin: https://research.tingfong.com`、`Access-Control-Allow-Headers: range`；帶 Range 的 GET 的 `Access-Control-Expose-Headers` 有 `Accept-Ranges`、`Content-Disposition`、`Content-Length`、`Content-Range`、`Content-Type`、`ETag`。實際規則對這個網域另允許 PUT／POST／DELETE，比 [r2-cors-research.json](../r2-cors-research.json)（只有 GET／HEAD）寬。PDF 檢視器以 presigned URL 直接向 R2 發 Range GET，規則被拿掉時瀏覽器會攔下、伺服器端零錯誤。應用的 R2 憑證讀不到也改不了 bucket 設定，改規則要到 Cloudflare R2 的 bucket → Settings → CORS Policy；這個檔是可追加的單一網站規則，不能拿來取代整份 policy（bucket 與辦公室主機共用）。
@@ -296,16 +302,16 @@ aws cloudformation update-termination-protection \
 
 Stack termination protection、RDS deletion protection 與 CloudFormation `Retain` 是三層獨立保護。即使未來解除 stack 保護並刪除 stack，RDS 仍會脫離 CloudFormation 後繼續存在與計費。任何拆除都必須先識別保留資源並另行取得明確批准。
 
-2026-10-01 依 AWS Price List API、每月 730 小時計算的新加坡 On-Demand 基準如下：
+以下為 2026-12-15 新加坡 On-Demand 報價估算，以每月 730 小時計算。
 
 | 項目 | 單價 | 每月 |
 |---|---:|---:|
-| EC2 `c7i.xlarge` | US$0.2058／小時 | US$150.23 |
+| EC2 `t3.large` | US$0.1056／小時 | US$77.09 |
 | EC2 gp3 100 GB | US$0.096／GB-month | US$9.60 |
-| RDS `db.m7g.large` Single-AZ | US$0.234／小時 | US$170.82 |
+| RDS `db.t4g.large` Single-AZ | US$0.203／小時 | US$148.19 |
 | RDS gp3 100 GB | US$0.138／GB-month | US$13.80 |
 | 公有 IPv4（Elastic IP） | US$0.005／小時 | US$3.65 |
 | RDS managed secret | US$0.40／secret-month | US$0.40 |
-| **合計** |  | **US$348.50／月** |
+| **合計** |  | **US$252.73／月** |
 
-不含資料流量、Secrets Manager 少量 API request、超出 100 GB 的自動擴充、額外快照、日誌、監控與稅金。Elastic IP 解除綁定或留在 stack 外仍會持續計費；不再使用時由 CloudFormation stack 移除並釋放。
+兩個機型的每月基本費用合計約省 US$95.78。估算未計入 CPU surplus credits、資料流量、Secrets Manager API 請求、超出 100 GB 的自動擴充、額外快照、日誌、監控及稅金。Elastic IP 解除綁定或留在 stack 外仍會持續計費。

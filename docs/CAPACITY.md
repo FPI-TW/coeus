@@ -4,7 +4,7 @@
 
 這份文件記兩件事：**怎麼量這套服務吃多少 vCPU／RAM／磁碟**，以及**已經量到的數字**——`ASK_RERANK_CANDIDATES`、`EMBED_TORCH_THREADS`、上傳 worker 與 ClamAV 的記憶體上限都是依這裡的實測定的，改之前先讀對應段落。
 
-所有數字都量自辦公室主機（Intel Core i7-14700、20 核、WSL2，同時是開發機）。正式環境（EC2）是 `c7i.xlarge`（4 vCPU／8 GiB，`deploy/aws/infrastructure.yaml`），沒有裝取樣器、也沒有在那台上重測；要把數字搬過去只能用可移植的量（核心秒），不能直接套延遲與峰值。
+所有數字都量自辦公室主機（Intel Core i7-14700、20 核、WSL2，同時是開發機）。正式 EC2 自 2026-12-15 起為 `t3.large`（2 vCPU／8 GiB，CPU credit 模式為 `unlimited`）。正式 EC2 沒有裝取樣器，也未重跑這份測試。跨主機比較請用核心秒，延遲與峰值需在目標主機重新量測。
 
 ## 工具
 
