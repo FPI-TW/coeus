@@ -9,6 +9,7 @@
 - **環境角色與站序**：見 `AGENTS.md`「環境角色與資料安全」。
 - **schema 版本**：兩個環境都在 revision 0014（目前的 head；測試環境 2026-11-10、正式環境 2026-11-19 查證）。
 - **正式環境（EC2）**（2026-10-13；備份與錨定 2026-11-19）：
+  - 2026-12-15 將 EC2 與 RDS 原地縮規至 `t3.large`／`db.t4g.large`。2026-12-16 執行 `ec2-rightsize-reconcile-20261215-1742` 後，CloudFormation 為 `UPDATE_COMPLETE`，stack 參數與兩個機型一致。驗收時 SSM 為 Online、RDS 為 `available`、`rds.force_ssl=1`，外網 `/healthz` 回 HTTP 200。備份與操作紀錄見 [AWS 基礎設施的縮規紀錄](../deploy/aws/README.md#正式環境縮規與-cloudformation-對齊)。
   - 已裝並啟用：`report-mark-web`、`report-mark-ops-agent-staging`，以及 sync、freshness、audit、r2-reconcile、schema-check、db-snapshot、analytics-rollup、security-retention、delete-accounts、replay-deletions、backup、audit-anchor 的 timer，和 health／incident、edge-health／edge-incident、security-health／security-incident、feed-health／feed-incident 四組探針與事件。
   - 沒裝：監控收集與匯入（metrics、load-observations、rollup-observations）、容器與主機探針（container-*、host-*）、linebot 探針、檢索回歸（retrieval-regression）、上傳 worker（upload）與 ClamAV、回填（backfill）、信標發布（beacon）。本專案在 EC2 不用容器。
   - 備份、稽核錨點與刪帳 tombstone 都在本機磁碟 `/var/lib/report-mark/backup`（`ubuntu` 0750；`REPORT_MARK_BACKUP_DIR`，`/etc/default/report-mark-sync`），設定見 `deploy/aws/README.md`「應用層備份與稽核錨定」（改設定前的環境檔備份 `/etc/default/report-mark-sync.bak-20261119`）。2026-11-19 首跑：備份 21 張表 5.7 MB（日備、週備各一份，`pg_restore --list` 有 21 個 `TABLE DATA`），錨定驗鏈 31 列並寫入第一個錨點。**還沒演練過從這份備份還原。** 維運代理對 backup、audit-anchor 只有唯讀（沒有立即執行）。

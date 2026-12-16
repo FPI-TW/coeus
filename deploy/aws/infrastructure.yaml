@@ -6,7 +6,7 @@ Description: >-
 
 Metadata:
   AWSToolsMetrics:
-    AWSAgentToolkit: aws-cloudformation@3
+    AWSAgentToolkit: aws-cloudformation@2
   com.aws.cloudformation.Context:
     arch: Cloudflare proxy -> EIP -> public EC2 (443 from Cloudflare only, admin via SSM) -> private Single-AZ RDS; 2 AZ subnet layout; no NAT
     must:
@@ -27,11 +27,12 @@ Parameters:
     Description: Cost allocation and environment tag.
   Ec2InstanceType:
     Type: String
-    Default: c7i.xlarge
+    Default: t3.large
     AllowedValues:
+      - t3.large
       - c7i.xlarge
       - c7i.2xlarge
-    Description: EC2 size; c7i.2xlarge is the documented scale-up path.
+    Description: EC2 size; t3.large is the cost-optimized default, with c7i as the fixed-performance fallback.
   Ec2SubnetChoice:
     Type: String
     Default: a
@@ -41,11 +42,12 @@ Parameters:
     Description: Selects the first or second stack AZ for EC2 placement.
   DbInstanceClass:
     Type: String
-    Default: db.m7g.large
+    Default: db.t4g.large
     AllowedValues:
+      - db.t4g.large
       - db.m7g.large
       - db.m7g.xlarge
-    Description: RDS size; db.m7g.xlarge is the documented scale-up path.
+    Description: RDS size; db.t4g.large is the cost-optimized default, with db.m7g as the fixed-performance fallback.
   DbEngineVersion:
     Type: String
     AllowedPattern: '^16\.[0-9]+$'
@@ -55,9 +57,16 @@ Parameters:
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
     Default: /aws/service/canonical/ubuntu/server/noble/stable/current/amd64/hvm/ebs-gp3/ami-id
     Description: Canonical Ubuntu 24.04 LTS amd64 AMI resolved in the deployment Region.
+  Ec2AmiIdOverride:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^ami-[0-9a-f]+$'
+    ConstraintDescription: Leave empty for the latest SSM-resolved AMI, or supply an explicit AMI ID.
+    Description: Pins an existing host to its current AMI during in-place updates; empty is intended for new stacks.
 
 Conditions:
   UseSecondAzForEc2: !Equals [!Ref Ec2SubnetChoice, b]
+  UseEc2AmiIdOverride: !Not [!Equals [!Ref Ec2AmiIdOverride, '']]
 
 Resources:
   Vpc:
@@ -339,7 +348,7 @@ Resources:
     UpdateReplacePolicy: Retain
     Metadata:
       com.aws.cloudformation.Context:
-        why: managed PostgreSQL foundation sized from measured workload; Single-AZ chosen to cap staging cost
+        why: managed PostgreSQL foundation; burstable Graviton class selected from measured utilization; Single-AZ chosen to cap cost
         must:
           - DeletionProtection true; retain on delete and replacement
           - Private only; encrypted storage; managed master secret
@@ -350,6 +359,7 @@ Resources:
           MaxAllocatedStorage: change-with-constraints
           DBInstanceClass: change-with-constraints
           MultiAZ: review-required
+        ops: after class changes, watch CPUCreditBalance, FreeableMemory, connections, and latency before further downsizing
     Properties:
       AllocatedStorage: '100'
       AllowMajorVersionUpgrade: false
@@ -433,7 +443,7 @@ Resources:
       - Database
     Metadata:
       com.aws.cloudformation.Context:
-        why: x86 CPU host selected for reranker; public IP supplies outbound SSM/package access without NAT
+        why: burstable x86 host selected from measured utilization and reranker compatibility; public IP supplies outbound SSM/package access without NAT
         must:
           - No key pair; administration via SSM only
           - The only inbound SG rule is TCP/443 from CloudflareOriginPrefixList
@@ -443,6 +453,7 @@ Resources:
         mutability:
           InstanceType: change-with-constraints
           ImageId: review-required
+        ops: after type changes, watch CPUCreditBalance, CPU surplus charges, memory, and health checks before further downsizing
     Properties:
       BlockDeviceMappings:
         - DeviceName: /dev/sda1
@@ -453,7 +464,7 @@ Resources:
             VolumeType: gp3
       EbsOptimized: true
       IamInstanceProfile: !Ref Ec2InstanceProfile
-      ImageId: !Ref LatestAmiId
+      ImageId: !If [UseEc2AmiIdOverride, !Ref Ec2AmiIdOverride, !Ref LatestAmiId]
       InstanceType: !Ref Ec2InstanceType
       MetadataOptions:
         HttpEndpoint: enabled
